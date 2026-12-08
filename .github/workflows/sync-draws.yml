@@ -1,0 +1,66 @@
+name: Aggiorna Estrazioni SuperEnalotto & Deploy PWA
+
+on:
+  schedule:
+    # Martedì, Giovedì, Venerdì, Sabato dopo le 20:30 CET/CEST (+ recupero mattina successiva)
+    - cron: "45 19,20,21 * * 2,4,5,6"
+    - cron: "30 7 * * 3,5,6,0"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install optional Firebase Admin SDK (if secret configured)
+        if: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON != '' }}
+        run: pip install firebase-admin
+
+      - name: Sync draws from official GNTN/Sisal feed
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+        run: python scripts/sync_draws.py
+
+      - name: Commit updated archive if changed
+        run: |
+          git config user.name "tiche-sync-bot"
+          git config user.email "tiche-sync-bot@users.noreply.github.com"
+          if ! git diff --quiet archivio_superenalotto_completo.csv public/data/historical_draws.json; then
+            git add archivio_superenalotto_completo.csv public/data/historical_draws.json
+            git commit -m "chore(archive): aggiorna estrazioni SuperEnalotto"
+            git push
+          else
+            echo "Nessuna nuova estrazione da committare."
+          fi
+
+      - name: Setup Node.js
+        if: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON != '' && secrets.FIREBASE_PROJECT_ID != '' }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Build & Deploy PWA to Firebase Hosting
+        if: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON != '' && secrets.FIREBASE_PROJECT_ID != '' }}
+        env:
+          VITE_FIREBASE_API_KEY: ${{ secrets.VITE_FIREBASE_API_KEY }}
+          VITE_FIREBASE_AUTH_DOMAIN: ${{ secrets.VITE_FIREBASE_AUTH_DOMAIN }}
+          VITE_FIREBASE_PROJECT_ID: ${{ secrets.VITE_FIREBASE_PROJECT_ID }}
+          VITE_FIREBASE_STORAGE_BUCKET: ${{ secrets.VITE_FIREBASE_STORAGE_BUCKET }}
+          VITE_FIREBASE_MESSAGING_SENDER_ID: ${{ secrets.VITE_FIREBASE_MESSAGING_SENDER_ID }}
+          VITE_FIREBASE_APP_ID: ${{ secrets.VITE_FIREBASE_APP_ID }}
+          VITE_OWNER_EMAIL: ${{ secrets.VITE_OWNER_EMAIL }}
+        run: |
+          npm ci
+          npm run build
+          npx -y firebase-tools@latest deploy --only hosting,firestore:rules --project "${{ secrets.FIREBASE_PROJECT_ID }}"

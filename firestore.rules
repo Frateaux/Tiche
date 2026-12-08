@@ -1,0 +1,444 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// This security rules file assumes the following Cloud Firestore
+// structures for the Tiche SuperEnalotto PWA (Standard Edition):
+//
+// Document: /config/access
+//   Singleton access-control configuration for the personal app.
+//   Fields:
+//     - ownerUid: string (required, immutable, 1..128 chars)
+//         Firebase Auth UID of the primary app owner.
+//     - ownerEmail: string (required, immutable, valid email, 3..254 chars)
+//         Verified email of the primary app owner.
+//     - allowedUids: list<string> (optional, max 20 items, each 1..128 chars)
+//         Additional authorized UIDs for future multi-device/family sharing.
+//     - createdAt: string (ISO 8601) or timestamp (required, immutable)
+//         Creation timestamp of the access configuration.
+//
+// Collection: /draws/{drawId}
+//   Document ID: YYYY-MM-DD (10 chars, matches '^\d{4}-\d{2}-\d{2}$')
+//   Incremental SuperEnalotto draw records. Immutable against deletion.
+//   Fields:
+//     - dateIso: string (required, immutable, must equal drawId)
+//     - dateDisplay: string (required, 10 chars, DD/MM/YYYY)
+//     - concorso: string or null (optional, max 32 chars)
+//     - numbers: list<int> (required, exactly 6 integers in 1..90, strictly increasing)
+//     - jolly: int or null (optional, integer in 1..90)
+//     - superStar: int or null (optional, integer in 1..90)
+//     - source: string or null (optional, max 64 chars)
+//     - sourceUrl: string or null (optional, valid http/https URL, max 512 chars)
+//     - updatedAt: string or timestamp or null (optional, string max 64 chars)
+//
+// Collection: /users/{uid}/vault/{vaultId}
+//   Document ID: 'gemini' only
+//   Client-side PBKDF2 + AES-GCM encrypted Gemini API key payload.
+//   Plaintext API key fields ('apiKey', 'plainApiKey', 'key') are forbidden.
+//   Fields:
+//     - ciphertextBase64: string (required, 16..2048 chars)
+//     - saltBase64: string (required, 8..128 chars)
+//     - ivBase64: string (required, 8..64 chars)
+//     - iterations: int (required, 100000..5000000)
+//     - version: int (required, must equal 1)
+//     - updatedAt: string or timestamp (optional, string max 64 chars)
+//
+// Collection: /users/{uid}/plays/{playId}
+//   Document ID: playId (1..128 chars)
+//   Saved generated sestine batches.
+//   Fields:
+//     - id: string (required, immutable, 1..128 chars)
+//     - createdAt: string or timestamp (required, immutable, string max 64 chars)
+//     - profileId: string (required, enum: 'standard', 'rigorous', 'ultra_rigorous', 'hyper_selective', 'custom')
+//     - strategy: string (required, enum: 'uniform', 'frequent', 'overdue', 'mixed')
+//     - includeSuperStar: bool (optional)
+//     - lines: list (required, 1..100 items)
+//     - note: string or null (optional, max 1000 chars)
+//
+// Collection: /users/{uid}/settings/{settingId}
+//   Document ID: 'rules' only
+//   User statistical filtering preferences and rule toggles.
+//   Fields (max 10 keys total):
+//     - profileId: string (required, enum: 'standard', 'rigorous', 'ultra_rigorous', 'hyper_selective', 'custom')
+//     - rules: map (required, max 50 keys)
+//     - updatedAt: string or timestamp (optional, string max 64 chars)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the request is authenticated
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the request is authenticated with a verified email
+    function isEmailVerified() {
+      return isAuthenticated() && request.auth.token.email_verified == true;
+    }
+
+    // Check if the authenticated user owns the target user path
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Verify uid field matches auth UID on create (if present)
+    function uidUnchanged() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == request.auth.uid;
+    }
+
+    // Ensure uid field is not modified on update (if present)
+    function uidNotModified() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == resource.data.uid;
+    }
+
+    // Validate required fields exist
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // Validate that the document contains only allowed fields
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Validate that immutable fields did not change on update
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // Validate string length bounds
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    // Validate URL format (must start with https:// or http://) and length
+    function isValidUrl(url) {
+      return url is string &&
+        url.size() <= 512 &&
+        (url.matches('^https://.*') || url.matches('^http://.*'));
+    }
+
+    // Validate email format and length
+    function isValidEmail(email) {
+      return email is string &&
+        email.size() >= 3 &&
+        email.size() <= 254 &&
+        email.matches('^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$');
+    }
+
+    // Validate ISO 8601 date-time string format
+    function isValidDateString(dateStr) {
+      return dateStr is string &&
+        dateStr.size() >= 19 &&
+        dateStr.size() <= 64 &&
+        dateStr.matches('^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}.*Z?$');
+    }
+
+    // Validate timestamp or ISO 8601 / compact date string
+    function isValidTimestampOrDateString(val) {
+      return val is timestamp ||
+        (val is string && val.size() >= 1 && val.size() <= 64);
+    }
+
+    // Validate a single UID string
+    function isValidUidString(uid) {
+      return uid is string && uid.size() >= 1 && uid.size() <= 128;
+    }
+
+    // Deep-validate allowedUids list (up to 20 UID strings)
+    function isValidAllowedUidsList(uids) {
+      return uids is list &&
+        uids.size() <= 20 &&
+        (uids.size() < 1 || isValidUidString(uids[0])) &&
+        (uids.size() < 2 || isValidUidString(uids[1])) &&
+        (uids.size() < 3 || isValidUidString(uids[2])) &&
+        (uids.size() < 4 || isValidUidString(uids[3])) &&
+        (uids.size() < 5 || isValidUidString(uids[4])) &&
+        (uids.size() < 6 || isValidUidString(uids[5])) &&
+        (uids.size() < 7 || isValidUidString(uids[6])) &&
+        (uids.size() < 8 || isValidUidString(uids[7])) &&
+        (uids.size() < 9 || isValidUidString(uids[8])) &&
+        (uids.size() < 10 || isValidUidString(uids[9])) &&
+        (uids.size() < 11 || isValidUidString(uids[10])) &&
+        (uids.size() < 12 || isValidUidString(uids[11])) &&
+        (uids.size() < 13 || isValidUidString(uids[12])) &&
+        (uids.size() < 14 || isValidUidString(uids[13])) &&
+        (uids.size() < 15 || isValidUidString(uids[14])) &&
+        (uids.size() < 16 || isValidUidString(uids[15])) &&
+        (uids.size() < 17 || isValidUidString(uids[16])) &&
+        (uids.size() < 18 || isValidUidString(uids[17])) &&
+        (uids.size() < 19 || isValidUidString(uids[18])) &&
+        (uids.size() < 20 || isValidUidString(uids[19]));
+    }
+
+    // Check if the authenticated, email-verified user is the owner or an allowed UID in /config/access
+    function isAuthorizedOwner() {
+      return isEmailVerified() &&
+        exists(/databases/$(database)/documents/config/access) &&
+        (
+          get(/databases/$(database)/documents/config/access).data.ownerUid == request.auth.uid ||
+          (
+            get(/databases/$(database)/documents/config/access).data.keys().hasAny(['allowedUids']) &&
+            get(/databases/$(database)/documents/config/access).data.allowedUids is list &&
+            request.auth.uid in get(/databases/$(database)/documents/config/access).data.allowedUids
+          )
+        );
+    }
+
+    // Validate SuperEnalotto ball number in 1..90
+    function isValidBall(n) {
+      return n is int && n >= 1 && n <= 90;
+    }
+
+    // Validate statistical profile enum
+    function isValidProfileId(profileId) {
+      return profileId is string &&
+        profileId in ['standard', 'rigorous', 'ultra_rigorous', 'hyper_selective', 'custom'];
+    }
+
+    // Validate sampling strategy enum
+    function isValidStrategy(strategy) {
+      return strategy is string &&
+        strategy in ['uniform', 'frequent', 'overdue', 'mixed'];
+    }
+
+    // ===============================================================
+    // Domain Validators (Used in BOTH create and update rules)
+    // ===============================================================
+
+    // Validate /config/access document schema
+    function isValidAccessConfig(data) {
+      return hasOnlyAllowedFields(['ownerUid', 'ownerEmail', 'allowedUids', 'createdAt']) &&
+        hasRequiredFields(['ownerUid', 'ownerEmail', 'createdAt']) &&
+        isValidUidString(data.ownerUid) &&
+        isValidEmail(data.ownerEmail) &&
+        (data.createdAt is timestamp || isValidDateString(data.createdAt)) &&
+        (!('allowedUids' in data) || isValidAllowedUidsList(data.allowedUids));
+    }
+
+    // Validate /draws/{drawId} document schema and SuperEnalotto invariants
+    function isValidDraw(data, drawId) {
+      return drawId.size() == 10 &&
+        drawId.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        hasOnlyAllowedFields([
+          'dateIso',
+          'dateDisplay',
+          'concorso',
+          'numbers',
+          'jolly',
+          'superStar',
+          'source',
+          'sourceUrl',
+          'updatedAt'
+        ]) &&
+        hasRequiredFields(['dateIso', 'dateDisplay', 'numbers']) &&
+        data.dateIso is string &&
+        data.dateIso == drawId &&
+        data.dateDisplay is string &&
+        data.dateDisplay.size() == 10 &&
+        data.dateDisplay.matches('^\\d{2}/\\d{2}/\\d{4}$') &&
+        data.numbers is list &&
+        data.numbers.size() == 6 &&
+        isValidBall(data.numbers[0]) &&
+        isValidBall(data.numbers[1]) && data.numbers[1] > data.numbers[0] &&
+        isValidBall(data.numbers[2]) && data.numbers[2] > data.numbers[1] &&
+        isValidBall(data.numbers[3]) && data.numbers[3] > data.numbers[2] &&
+        isValidBall(data.numbers[4]) && data.numbers[4] > data.numbers[3] &&
+        isValidBall(data.numbers[5]) && data.numbers[5] > data.numbers[4] &&
+        (!('jolly' in data) || data.jolly == null || isValidBall(data.jolly)) &&
+        (!('superStar' in data) || data.superStar == null || isValidBall(data.superStar)) &&
+        (!('concorso' in data) || data.concorso == null || isValidString(data.concorso, 0, 32)) &&
+        (!('source' in data) || data.source == null || isValidString(data.source, 0, 64)) &&
+        (!('sourceUrl' in data) || data.sourceUrl == null || isValidUrl(data.sourceUrl)) &&
+        (!('updatedAt' in data) || data.updatedAt == null || isValidTimestampOrDateString(data.updatedAt));
+    }
+
+    // Validate /users/{uid}/vault/gemini encrypted payload
+    function isValidVaultPayload(data) {
+      return !data.keys().hasAny(['apiKey', 'plainApiKey', 'key']) &&
+        hasOnlyAllowedFields([
+          'ciphertextBase64',
+          'saltBase64',
+          'ivBase64',
+          'iterations',
+          'version',
+          'updatedAt'
+        ]) &&
+        hasRequiredFields([
+          'ciphertextBase64',
+          'saltBase64',
+          'ivBase64',
+          'iterations',
+          'version'
+        ]) &&
+        isValidString(data.ciphertextBase64, 16, 2048) &&
+        isValidString(data.saltBase64, 8, 128) &&
+        isValidString(data.ivBase64, 8, 64) &&
+        data.iterations is int &&
+        data.iterations >= 100000 &&
+        data.iterations <= 5000000 &&
+        data.version is int &&
+        data.version == 1 &&
+        (!('updatedAt' in data) || isValidTimestampOrDateString(data.updatedAt));
+    }
+
+    // Validate /users/{uid}/plays/{playId} document schema
+    function isValidPlay(data) {
+      return hasOnlyAllowedFields([
+          'id',
+          'createdAt',
+          'profileId',
+          'strategy',
+          'includeSuperStar',
+          'lines',
+          'note'
+        ]) &&
+        hasRequiredFields(['id', 'createdAt', 'profileId', 'strategy', 'lines']) &&
+        isValidString(data.id, 1, 128) &&
+        isValidTimestampOrDateString(data.createdAt) &&
+        isValidProfileId(data.profileId) &&
+        isValidStrategy(data.strategy) &&
+        (!('includeSuperStar' in data) || data.includeSuperStar is bool) &&
+        data.lines is list &&
+        data.lines.size() >= 1 &&
+        data.lines.size() <= 100 &&
+        (!('note' in data) || data.note == null || isValidString(data.note, 0, 1000));
+    }
+
+    // Validate /users/{uid}/settings/rules document schema
+    function isValidRulesSettings(data) {
+      return data.keys().size() <= 10 &&
+        hasOnlyAllowedFields(['profileId', 'rules', 'updatedAt']) &&
+        hasRequiredFields(['profileId', 'rules']) &&
+        isValidProfileId(data.profileId) &&
+        data.rules is map &&
+        data.rules.keys().size() <= 50 &&
+        (!('updatedAt' in data) || isValidTimestampOrDateString(data.updatedAt));
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // Singleton access control document.
+    // Any email-verified user can read /config/access so the client can detect
+    // whether ownership has already been claimed or whether the user is allowed.
+    // Only the initial verified user can bootstrap it once; only the owner can update it.
+    match /config/access {
+      allow read: if isEmailVerified();
+
+      allow create: if isEmailVerified() &&
+        !exists(/databases/$(database)/documents/config/access) &&
+        request.auth.token.email is string &&
+        request.resource.data.ownerUid == request.auth.uid &&
+        request.resource.data.ownerEmail == request.auth.token.email &&
+        isValidAccessConfig(request.resource.data);
+
+      allow update: if isEmailVerified() &&
+        resource.data.ownerUid == request.auth.uid &&
+        request.resource.data.ownerUid == request.auth.uid &&
+        areImmutableFieldsUnchanged(['ownerUid', 'ownerEmail', 'createdAt']) &&
+        isValidAccessConfig(request.resource.data);
+
+      allow delete: if false;
+    }
+
+    // Incremental SuperEnalotto draw records.
+    // Authorized owners can read, create, and update validated draws, never delete.
+    match /draws/{drawId} {
+      allow read: if isAuthorizedOwner();
+
+      allow create: if isAuthorizedOwner() &&
+        isValidDraw(request.resource.data, drawId);
+
+      allow update: if isAuthorizedOwner() &&
+        areImmutableFieldsUnchanged(['dateIso']) &&
+        isValidDraw(request.resource.data, drawId);
+
+      allow delete: if false;
+    }
+
+    // User-scoped collections: restricted to authorized owners accessing their own UID.
+    match /users/{uid} {
+
+      // Encrypted Gemini API key vault (singleton doc 'gemini')
+      match /vault/{vaultId} {
+        allow read: if isAuthorizedOwner() &&
+          isOwner(uid) &&
+          vaultId == 'gemini';
+
+        allow create: if isAuthorizedOwner() &&
+          isOwner(uid) &&
+          vaultId == 'gemini' &&
+          isValidVaultPayload(request.resource.data);
+
+        allow update: if isAuthorizedOwner() &&
+          isOwner(uid) &&
+          vaultId == 'gemini' &&
+          isValidVaultPayload(request.resource.data);
+
+        allow delete: if isAuthorizedOwner() &&
+          isOwner(uid) &&
+          vaultId == 'gemini';
+      }
+
+      // Saved generated sestine batches
+      match /plays/{playId} {
+        allow read: if isAuthorizedOwner() &&
+          isOwner(uid);
+
+        allow create: if isAuthorizedOwner() &&
+          isOwner(uid) &&
+          isValidString(playId, 1, 128) &&
+          isValidPlay(request.resource.data);
+
+        allow update: if isAuthorizedOwner() &&
+          isOwner(uid) &&
+          isValidString(playId, 1, 128) &&
+          areImmutableFieldsUnchanged(['id', 'createdAt']) &&
+          isValidPlay(request.resource.data);
+
+        allow delete: if isAuthorizedOwner() &&
+          isOwner(uid);
+      }
+
+      // Statistical filtering rules and profile settings (singleton doc 'rules')
+      match /settings/{settingId} {
+        allow read: if isAuthorizedOwner() &&
+          isOwner(uid) &&
+          settingId == 'rules';
+
+        allow create: if isAuthorizedOwner() &&
+          isOwner(uid) &&
+          settingId == 'rules' &&
+          isValidRulesSettings(request.resource.data);
+
+        allow update: if isAuthorizedOwner() &&
+          isOwner(uid) &&
+          settingId == 'rules' &&
+          isValidRulesSettings(request.resource.data);
+
+        allow delete: if isAuthorizedOwner() &&
+          isOwner(uid) &&
+          settingId == 'rules';
+      }
+    }
+
+    // ===============================================================
+    // Default Deny-All Fallback
+    // ===============================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

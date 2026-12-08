@@ -1,0 +1,27 @@
+# Dependencies & build output
+node_modules/
+dist/
+dist-ssr/
+*.local
+
+# Environment & secrets (NEVER commit secrets or service accounts)
+.env
+.env.*
+!.env.example
+*service-account*.json
+*-firebase-adminsdk-*.json
+
+# Firebase local cache
+.firebase/
+firebase-debug.log
+firestore-debug.log
+
+# Python cache & backups
+__pycache__/
+*.py[cod]
+*.bak
+.venv/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
