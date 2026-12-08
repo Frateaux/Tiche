@@ -2,7 +2,100 @@ import { GoogleGenAI } from "@google/genai";
 import type { HistoricalIndex } from "../engine/historicalIndex";
 import type { DrawRecord, GeneratedLine } from "../engine/types";
 
-const GEMINI_MODEL = "gemini-2.5-flash";
+export const GEMINI_DEFAULT_MODEL = "gemini-3.5-flash-lite";
+const GEMINI_FALLBACK_MODELS = [
+  "gemini-3.5-flash-lite",
+  "gemini-3.5-flash",
+  "gemini-3-flash-preview",
+  "gemini-2.5-flash-lite",
+];
+
+let resolvedModelCache: string | null = null;
+
+function isModelNotFoundError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  const lower = msg.toLowerCase();
+  return (
+    lower.includes("404") ||
+    lower.includes("not_found") ||
+    lower.includes("not found") ||
+    lower.includes("non è più disponibile") ||
+    lower.includes("no longer available")
+  );
+}
+
+async function discoverAvailableGeminiModel(apiKey: string): Promise<string | null> {
+  try {
+    const resp = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`
+    );
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as {
+      models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
+    };
+    const eligible = (data.models ?? [])
+      .filter(
+        (m) =>
+          typeof m.name === "string" &&
+          m.name.includes("gemini") &&
+          Array.isArray(m.supportedGenerationMethods) &&
+          m.supportedGenerationMethods.includes("generateContent")
+      )
+      .map((m) => m.name!.replace(/^models\//, ""));
+
+    const preferred =
+      eligible.find((name) => name.includes("3.5-flash-lite")) ??
+      eligible.find((name) => name.includes("3.5-flash")) ??
+      eligible.find((name) => name.includes("flash")) ??
+      eligible[0] ??
+      null;
+    return preferred;
+  } catch {
+    return null;
+  }
+}
+
+async function generateContentResilient(
+  ai: GoogleGenAI,
+  apiKey: string,
+  contents: string,
+  config: Record<string, unknown>
+) {
+  const candidates = Array.from(
+    new Set([resolvedModelCache ?? GEMINI_DEFAULT_MODEL, ...GEMINI_FALLBACK_MODELS])
+  );
+
+  let lastErr: unknown;
+  for (const model of candidates) {
+    try {
+      const response = await ai.models.generateContent({
+        model,
+        contents,
+        config,
+      });
+      resolvedModelCache = model;
+      return response;
+    } catch (err) {
+      lastErr = err;
+      if (!isModelNotFoundError(err)) {
+        throw err;
+      }
+    }
+  }
+
+  const discovered = await discoverAvailableGeminiModel(apiKey);
+  if (discovered && !candidates.includes(discovered)) {
+    const response = await ai.models.generateContent({
+      model: discovered,
+      contents,
+      config,
+    });
+    resolvedModelCache = discovered;
+    return response;
+  }
+
+  throw lastErr;
+}
 
 interface RawGeminiDraw {
   dateIso?: unknown;
@@ -111,13 +204,9 @@ export async function syncMissingDrawsWithGemini(
     `Regole: numbers deve avere 6 interi distinti ordinati 1..90; se non ci sono estrazioni ufficiali dopo il ${latestDateIso}, restituisci {"draws":[]}. Non inventare mai numeri.`,
   ].join("\n");
 
-  const response = await ai.models.generateContent({
-    model: GEMINI_MODEL,
-    contents: prompt,
-    config: {
-      tools: [{ googleSearch: {} }],
-      temperature: 0,
-    },
+  const response = await generateContentResilient(ai, apiKey, prompt, {
+    tools: [{ googleSearch: {} }],
+    temperature: 0,
   });
 
   const text = response.text ?? "";
@@ -160,10 +249,8 @@ export async function generateAiStatisticalNote(
     `Ricorda brevemente che nessun filtro garantisce la vincita ma serve solo a evitare combinazioni statisticamente improbabili o affollate.`,
   ].join("\n");
 
-  const response = await ai.models.generateContent({
-    model: GEMINI_MODEL,
-    contents: prompt,
-    config: { temperature: 0.4 },
+  const response = await generateContentResilient(ai, apiKey, prompt, {
+    temperature: 0.4,
   });
 
   return (response.text ?? "").trim();
