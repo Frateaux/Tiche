@@ -41,13 +41,23 @@ let cachedContext: FirebaseContextState = {
   db: null,
 };
 
+const DEFAULT_PUBLIC_FIREBASE_CONFIG: FirebaseRuntimeConfig = {
+  apiKey: "AIzaSyAtCQTW_C08SOSmw-hKxGNnB_77dyhOVFs",
+  authDomain: "tiche-1dff3.firebaseapp.com",
+  projectId: "tiche-1dff3",
+  storageBucket: "tiche-1dff3.firebasestorage.app",
+  messagingSenderId: "770098996538",
+  appId: "1:770098996538:web:d74633178c2c09e4a61c03",
+  ownerEmail: "beniamino.boiano@gmail.com",
+};
+
 export function getEnvFirebaseConfig(): FirebaseRuntimeConfig | null {
   const apiKey = import.meta.env.VITE_FIREBASE_API_KEY?.trim();
   const authDomain = import.meta.env.VITE_FIREBASE_AUTH_DOMAIN?.trim();
   const projectId = import.meta.env.VITE_FIREBASE_PROJECT_ID?.trim();
   const appId = import.meta.env.VITE_FIREBASE_APP_ID?.trim();
   if (!apiKey || !authDomain || !projectId || !appId) {
-    return null;
+    return DEFAULT_PUBLIC_FIREBASE_CONFIG;
   }
   return {
     apiKey,

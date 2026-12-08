@@ -70,7 +70,9 @@ export async function loadInitialArchive(
   let snapshotLatestDateIso: string | null = null;
 
   try {
-    const resp = await fetch("/data/historical_draws.json");
+    const baseUrl = import.meta.env.BASE_URL || "./";
+    const normalizedBase = baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`;
+    const resp = await fetch(`${normalizedBase}data/historical_draws.json`);
     if (resp.ok) {
       const json = (await resp.json()) as ArchiveSnapshotFile;
       snapshotDraws = json.draws ?? [];
