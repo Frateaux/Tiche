@@ -148,23 +148,70 @@ export async function deleteLocalPlay(id: string): Promise<void> {
   });
 }
 
+const LS_VAULT_KEY = "tiche_encrypted_vault_v1";
+const LS_RULES_KEY = "tiche_rules_config_v1";
+
 export async function getLocalVault(): Promise<EncryptedVaultPayload | null> {
-  return getMeta<EncryptedVaultPayload>("gemini_vault");
+  try {
+    const fromIdb = await getMeta<EncryptedVaultPayload>("gemini_vault");
+    if (fromIdb) return fromIdb;
+  } catch {
+    // Fall back to localStorage below
+  }
+  try {
+    const raw = globalThis.localStorage?.getItem(LS_VAULT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as EncryptedVaultPayload;
+    if (parsed?.version === 1 && parsed.ciphertextBase64) {
+      await putInStore(STORES.META, parsed, "gemini_vault").catch(() => undefined);
+      return parsed;
+    }
+  } catch {
+    // Ignore corrupted storage
+  }
+  return null;
 }
 
 export async function saveLocalVault(payload: EncryptedVaultPayload): Promise<void> {
+  try {
+    globalThis.localStorage?.setItem(LS_VAULT_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota errors
+  }
   await putInStore(STORES.META, payload, "gemini_vault");
 }
 
 export async function deleteLocalVault(): Promise<void> {
+  try {
+    globalThis.localStorage?.removeItem(LS_VAULT_KEY);
+  } catch {
+    // Ignore
+  }
   await deleteMeta("gemini_vault");
 }
 
 export async function getLocalRulesConfig(): Promise<RulesConfig | null> {
-  return getMeta<RulesConfig>("rules_config");
+  try {
+    const fromIdb = await getMeta<RulesConfig>("rules_config");
+    if (fromIdb) return fromIdb;
+  } catch {
+    // Fall back to localStorage below
+  }
+  try {
+    const raw = globalThis.localStorage?.getItem(LS_RULES_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw) as RulesConfig;
+  } catch {
+    return null;
+  }
 }
 
 export async function saveLocalRulesConfig(config: RulesConfig): Promise<void> {
+  try {
+    globalThis.localStorage?.setItem(LS_RULES_KEY, JSON.stringify(config));
+  } catch {
+    // Ignore
+  }
   await putInStore(STORES.META, config, "rules_config");
 }
 

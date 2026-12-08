@@ -13,6 +13,13 @@ import {
   encryptApiKey,
   type EncryptedVaultPayload,
 } from "./crypto/apiKeyVault";
+import {
+  clearDeviceRememberedKey,
+  isAutoUnlockEnabled,
+  loadDeviceRememberedKey,
+  saveDeviceRememberedKey,
+  setAutoUnlockEnabled,
+} from "./crypto/deviceAutoUnlock";
 import { generateSestine } from "./engine/generator";
 import { buildHistoricalIndex } from "./engine/historicalIndex";
 import {
@@ -99,6 +106,9 @@ export function App() {
   // Encrypted Vault & RAM-only key
   const [vaultPayload, setVaultPayload] = useState<EncryptedVaultPayload | null>(null);
   const [geminiKeyInRam, setGeminiKeyInRam] = useState<string | null>(null);
+  const [autoUnlockOnDevice, setAutoUnlockOnDevice] = useState<boolean>(() =>
+    isAutoUnlockEnabled()
+  );
   const [aiNote, setAiNote] = useState<string | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
 
@@ -125,17 +135,19 @@ export function App() {
     let unsubAuth: (() => void) | null = null;
 
     (async () => {
-      const [savedRules, localPlays, localVault, savedFb] = await Promise.all([
+      const [savedRules, localPlays, localVault, savedFb, rememberedKey] = await Promise.all([
         getLocalRulesConfig(),
         getLocalPlays(),
         getLocalVault(),
         getSavedFirebaseConfig(),
+        loadDeviceRememberedKey(),
       ]);
 
       if (!active) return;
       if (savedRules) setRulesConfig(savedRules);
       setPlays(localPlays);
       if (localVault) setVaultPayload(localVault);
+      if (rememberedKey) setGeminiKeyInRam(rememberedKey);
 
       const fbCtx = initFirebaseClient(savedFb);
       setFirebaseConfigured(fbCtx.configured);
@@ -162,6 +174,7 @@ export function App() {
             if (!active) return;
             setOwnerAuthorized(access.authorized);
             if (access.authorized) {
+              const latestLocalVault = localVault ?? (await getLocalVault());
               const [cloudVault, cloudPlays, cloudRules, delta] = await Promise.all([
                 loadVaultFromCloud(user.uid),
                 loadPlaysFromCloud(user.uid),
@@ -172,9 +185,26 @@ export function App() {
               ]);
               if (!active) return;
 
-              if (cloudVault) {
+              // Sync bidirezionale del Vault cifrato
+              if (
+                cloudVault &&
+                (!latestLocalVault || cloudVault.updatedAt >= latestLocalVault.updatedAt)
+              ) {
                 setVaultPayload(cloudVault);
                 await saveLocalVault(cloudVault);
+              } else if (
+                latestLocalVault &&
+                (!cloudVault || latestLocalVault.updatedAt > cloudVault.updatedAt)
+              ) {
+                await saveVaultToCloud(user.uid, latestLocalVault);
+              }
+
+              // Sync bidirezionale delle giocate salvate
+              const cloudIds = new Set(cloudPlays.map((p) => p.id));
+              for (const localPlay of localPlays) {
+                if (!cloudIds.has(localPlay.id)) {
+                  await savePlayToCloud(user.uid, localPlay);
+                }
               }
               if (cloudPlays.length > 0) {
                 const byId = new Map<string, SavedPlayBatch>();
@@ -184,6 +214,7 @@ export function App() {
                   Array.from(byId.values()).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
                 );
               }
+
               if (cloudRules) {
                 setRulesConfig(cloudRules);
                 await saveLocalRulesConfig(cloudRules);
@@ -329,33 +360,60 @@ export function App() {
     setPlays((prev) => prev.filter((p) => p.id !== id));
   };
 
-  const handleSaveVaultKey = async (apiKey: string, pin: string) => {
+  const handleSaveVaultKey = async (
+    apiKey: string,
+    pin: string,
+    rememberOnDevice: boolean
+  ) => {
     const payload = await encryptApiKey(apiKey, pin);
     await saveLocalVault(payload);
     if (ownerAuthorized && userUid) {
       await saveVaultToCloud(userUid, payload);
     }
     setVaultPayload(payload);
-    setGeminiKeyInRam(apiKey.trim());
+    const cleanKey = apiKey.trim();
+    setGeminiKeyInRam(cleanKey);
+    if (rememberOnDevice) {
+      await saveDeviceRememberedKey(cleanKey);
+    } else {
+      await clearDeviceRememberedKey();
+    }
   };
 
-  const handleUnlockVault = async (pin: string) => {
+  const handleUnlockVault = async (pin: string, rememberOnDevice: boolean) => {
     if (!vaultPayload) throw new Error("Nessun Vault configurato.");
     const plain = await decryptApiKey(vaultPayload, pin);
     setGeminiKeyInRam(plain);
+    if (rememberOnDevice) {
+      await saveDeviceRememberedKey(plain);
+    } else {
+      await clearDeviceRememberedKey();
+    }
   };
 
   const handleLockVault = () => {
     setGeminiKeyInRam(null);
+    void clearDeviceRememberedKey();
   };
 
   const handleDeleteVault = async () => {
     await deleteLocalVault();
+    await clearDeviceRememberedKey();
     if (ownerAuthorized && userUid) {
       await deleteVaultFromCloud(userUid);
     }
     setVaultPayload(null);
     setGeminiKeyInRam(null);
+  };
+
+  const handleToggleAutoUnlock = async (enabled: boolean) => {
+    setAutoUnlockEnabled(enabled);
+    setAutoUnlockOnDevice(enabled);
+    if (enabled && geminiKeyInRam) {
+      await saveDeviceRememberedKey(geminiKeyInRam);
+    } else if (!enabled) {
+      await clearDeviceRememberedKey();
+    }
   };
 
   const handleAskAiNote = async () => {
@@ -520,6 +578,8 @@ export function App() {
             onResetDefaultRules={() => handleSelectProfile("ultra_rigorous")}
             vaultPayload={vaultPayload}
             vaultUnlocked={Boolean(geminiKeyInRam)}
+            autoUnlockOnDevice={autoUnlockOnDevice}
+            onToggleAutoUnlock={handleToggleAutoUnlock}
             onSaveVaultKey={handleSaveVaultKey}
             onUnlockVault={handleUnlockVault}
             onLockVault={handleLockVault}

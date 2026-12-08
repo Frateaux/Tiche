@@ -2,8 +2,10 @@ import { getApp, getApps, initializeApp, type FirebaseApp } from "firebase/app";
 import {
   GoogleAuthProvider,
   getAuth,
+  getRedirectResult,
   onAuthStateChanged,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   type Auth,
   type User,
@@ -87,6 +89,7 @@ export function initFirebaseClient(runtimeConfig?: FirebaseRuntimeConfig | null)
   });
 
   const auth = getAuth(app);
+  void getRedirectResult(auth).catch(() => undefined);
   const db = getFirestore(app);
   cachedContext = {
     configured: true,
@@ -107,14 +110,26 @@ export function subscribeAuthState(cb: (user: User | null) => void): () => void 
   return onAuthStateChanged(cachedContext.auth, cb);
 }
 
-export async function signInOwnerWithGoogle(): Promise<User> {
+export async function signInOwnerWithGoogle(): Promise<User | null> {
   if (!cachedContext.auth) {
     throw new Error("Firebase non configurato. Inserisci prima i dati del progetto Firebase.");
   }
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: "select_account" });
-  const cred = await signInWithPopup(cachedContext.auth, provider);
-  return cred.user;
+  try {
+    const cred = await signInWithPopup(cachedContext.auth, provider);
+    return cred.user;
+  } catch (err) {
+    const code = (err as { code?: string })?.code ?? "";
+    if (
+      code === "auth/popup-blocked" ||
+      code === "auth/operation-not-supported-in-this-environment"
+    ) {
+      await signInWithRedirect(cachedContext.auth, provider);
+      return null;
+    }
+    throw err;
+  }
 }
 
 export async function signOutOwner(): Promise<void> {

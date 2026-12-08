@@ -30,8 +30,10 @@ interface RulesAndVaultViewProps {
   onResetDefaultRules: () => void;
   vaultPayload: EncryptedVaultPayload | null;
   vaultUnlocked: boolean;
-  onSaveVaultKey: (apiKey: string, pin: string) => Promise<void>;
-  onUnlockVault: (pin: string) => Promise<void>;
+  autoUnlockOnDevice: boolean;
+  onToggleAutoUnlock: (enabled: boolean) => Promise<void>;
+  onSaveVaultKey: (apiKey: string, pin: string, rememberOnDevice: boolean) => Promise<void>;
+  onUnlockVault: (pin: string, rememberOnDevice: boolean) => Promise<void>;
   onLockVault: () => void;
   onDeleteVault: () => Promise<void>;
   firebaseConfigured: boolean;
@@ -58,6 +60,8 @@ export function RulesAndVaultView({
   onResetDefaultRules,
   vaultPayload,
   vaultUnlocked,
+  autoUnlockOnDevice,
+  onToggleAutoUnlock,
   onSaveVaultKey,
   onUnlockVault,
   onLockVault,
@@ -75,6 +79,7 @@ export function RulesAndVaultView({
   const [unlockPin, setUnlockPin] = useState("");
   const [vaultBusy, setVaultBusy] = useState(false);
   const [vaultMsg, setVaultMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const [showEditVaultForm, setShowEditVaultForm] = useState(false);
 
   const [fbJsonText, setFbJsonText] = useState("");
   const [fbOwnerEmail, setFbOwnerEmail] = useState("");
@@ -86,12 +91,13 @@ export function RulesAndVaultView({
     setVaultBusy(true);
     setVaultMsg(null);
     try {
-      await onSaveVaultKey(apiKeyInput, pinInput);
+      await onSaveVaultKey(apiKeyInput, pinInput, autoUnlockOnDevice);
       setApiKeyInput("");
       setPinInput("");
+      setShowEditVaultForm(false);
       setVaultMsg({
         type: "ok",
-        text: "Chiave cifrata AES-256-GCM salvata in modo sicuro e sbloccata in memoria.",
+        text: "Chiave cifrata AES-256-GCM salvata. Rimarrà memorizzata e attiva anche dopo l'aggiornamento della pagina.",
       });
     } catch (err) {
       setVaultMsg({
@@ -108,9 +114,14 @@ export function RulesAndVaultView({
     setVaultBusy(true);
     setVaultMsg(null);
     try {
-      await onUnlockVault(unlockPin);
+      await onUnlockVault(unlockPin, autoUnlockOnDevice);
       setUnlockPin("");
-      setVaultMsg({ type: "ok", text: "Vault sbloccato in RAM per questa sessione." });
+      setVaultMsg({
+        type: "ok",
+        text: autoUnlockOnDevice
+          ? "Vault sbloccato e memorizzato in modo sicuro su questo dispositivo."
+          : "Vault sbloccato solo per questa sessione.",
+      });
     } catch (err) {
       setVaultMsg({
         type: "err",
@@ -196,56 +207,104 @@ export function RulesAndVaultView({
         )}
 
         {vaultUnlocked && (
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={onLockVault}
-              className="min-h-[42px] inline-flex items-center gap-1.5 rounded-xl bg-slate-800 px-3.5 text-xs font-bold text-slate-200 ring-1 ring-white/10"
-            >
-              <Lock className="h-4 w-4 text-amber-300" />
-              Blocca Sessione (Azzera RAM)
-            </button>
-            <button
-              type="button"
-              onClick={onDeleteVault}
-              className="min-h-[42px] inline-flex items-center gap-1.5 rounded-xl bg-rose-500/15 px-3.5 text-xs font-bold text-rose-200 ring-1 ring-rose-500/30"
-            >
-              <Trash2 className="h-4 w-4" />
-              Elimina Chiave
-            </button>
+          <div className="space-y-2.5">
+            <div className="rounded-xl bg-emerald-500/15 border border-emerald-400/35 px-3 py-2.5 text-xs text-emerald-200">
+              <p className="font-bold">Chiave API Gemini memorizzata e attiva</p>
+              <p className="text-[11px] text-emerald-300/80 mt-0.5">
+                {ownerAuthorized
+                  ? "Sincronizzata su Cloud Firebase (disponibile automaticamente su tutti i tuoi dispositivi)."
+                  : firebaseConfigured && !userEmail
+                    ? "Salvata su questo dispositivo. Accedi con Google qui sotto per sincronizzarla anche su Cloud e smartphone."
+                    : "Salvata localmente in modo cifrato su questo dispositivo."}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={onLockVault}
+                className="min-h-[42px] inline-flex items-center gap-1.5 rounded-xl bg-slate-800 px-3.5 text-xs font-bold text-slate-200 ring-1 ring-white/10"
+              >
+                <Lock className="h-4 w-4 text-amber-300" />
+                Blocca Sessione
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowEditVaultForm((v) => !v)}
+                className="min-h-[42px] rounded-xl bg-slate-800 px-3.5 text-xs font-bold text-indigo-200 ring-1 ring-indigo-400/30"
+              >
+                {showEditVaultForm ? "Chiudi Modifica" : "Cambia Chiave / PIN"}
+              </button>
+              <button
+                type="button"
+                onClick={onDeleteVault}
+                className="min-h-[42px] inline-flex items-center gap-1.5 rounded-xl bg-rose-500/15 px-3.5 text-xs font-bold text-rose-200 ring-1 ring-rose-500/30"
+              >
+                <Trash2 className="h-4 w-4" />
+                Elimina Chiave
+              </button>
+            </div>
           </div>
         )}
 
-        <form onSubmit={handleSaveVault} className="space-y-2 pt-1 border-t border-white/10">
-          <p className="text-[11px] font-semibold text-slate-300">
-            {vaultPayload ? "Sostituisci chiave Gemini e PIN:" : "Configura la tua chiave API Gemini:"}
-          </p>
-          <input
-            type="password"
-            value={apiKeyInput}
-            onChange={(e) => setApiKeyInput(e.target.value)}
-            placeholder="Chiave API Gemini (AIza...)"
-            autoComplete="off"
-            className="w-full min-h-[44px] rounded-xl bg-slate-950 px-3 text-sm text-white ring-1 ring-white/15 focus:outline-none focus:ring-indigo-400"
-          />
-          <div className="flex flex-col sm:flex-row gap-2">
+        {vaultPayload && (
+          <button
+            type="button"
+            onClick={() => void onToggleAutoUnlock(!autoUnlockOnDevice)}
+            className="w-full flex items-center justify-between gap-2 rounded-xl bg-slate-950/60 px-3 py-2 text-left ring-1 ring-white/10"
+          >
+            <div>
+              <span className="block text-xs font-semibold text-slate-200">
+                Mantieni sbloccato automaticamente su questo dispositivo
+              </span>
+              <span className="block text-[10px] text-slate-400">
+                Evita di reinserire il PIN a ogni refresh della pagina (usa chiave crittografica non estraibile).
+              </span>
+            </div>
+            <span
+              className={`shrink-0 rounded-full px-2.5 py-0.5 text-[10px] font-extrabold ${
+                autoUnlockOnDevice
+                  ? "bg-emerald-500 text-slate-950"
+                  : "bg-slate-800 text-slate-400"
+              }`}
+            >
+              {autoUnlockOnDevice ? "ON" : "OFF"}
+            </span>
+          </button>
+        )}
+
+        {(!vaultPayload || showEditVaultForm) && (
+          <form onSubmit={handleSaveVault} className="space-y-2 pt-2 border-t border-white/10">
+            <p className="text-[11px] font-semibold text-slate-300">
+              {vaultPayload ? "Sostituisci chiave Gemini e PIN:" : "Configura la tua chiave API Gemini:"}
+            </p>
             <input
               type="password"
-              value={pinInput}
-              onChange={(e) => setPinInput(e.target.value)}
-              placeholder="Scegli un PIN o Passphrase (min 4 caratteri)"
-              autoComplete="new-password"
-              className="flex-1 min-h-[44px] rounded-xl bg-slate-950 px-3 text-sm text-white ring-1 ring-white/15 focus:outline-none focus:ring-indigo-400"
+              value={apiKeyInput}
+              onChange={(e) => setApiKeyInput(e.target.value)}
+              placeholder="Chiave API Gemini (AIza...)"
+              autoComplete="off"
+              className="w-full min-h-[44px] rounded-xl bg-slate-950 px-3 text-sm text-white ring-1 ring-white/15 focus:outline-none focus:ring-indigo-400"
             />
-            <button
-              type="submit"
-              disabled={vaultBusy}
-              className="min-h-[44px] rounded-xl bg-emerald-500 px-4 text-xs font-extrabold text-slate-950"
-            >
-              Cifra e Salva
-            </button>
-          </div>
-        </form>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="password"
+                value={pinInput}
+                onChange={(e) => setPinInput(e.target.value)}
+                placeholder="Scegli un PIN o Passphrase (min 4 caratteri)"
+                autoComplete="new-password"
+                className="flex-1 min-h-[44px] rounded-xl bg-slate-950 px-3 text-sm text-white ring-1 ring-white/15 focus:outline-none focus:ring-indigo-400"
+              />
+              <button
+                type="submit"
+                disabled={vaultBusy}
+                className="min-h-[44px] rounded-xl bg-emerald-500 px-4 text-xs font-extrabold text-slate-950"
+              >
+                Cifra e Salva
+              </button>
+            </div>
+          </form>
+        )}
 
         {vaultMsg && (
           <p
