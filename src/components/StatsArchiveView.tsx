@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
-import { RefreshCw, Search, TrendingDown, TrendingUp } from "lucide-react";
+import { PlusCircle, RefreshCw, Search, TrendingDown, TrendingUp } from "lucide-react";
 import type { HistoricalIndex } from "../engine/historicalIndex";
+import type { DrawRecord } from "../engine/types";
 import { NumberBall } from "./NumberBall";
 
 interface StatsArchiveViewProps {
@@ -10,6 +11,7 @@ interface StatsArchiveViewProps {
   syncMessage: string | null;
   vaultUnlocked: boolean;
   onSyncNow: () => Promise<void>;
+  onAddManualDraw: (draw: DrawRecord) => Promise<void>;
   onOpenVaultTab: () => void;
 }
 
@@ -32,10 +34,75 @@ export function StatsArchiveView({
   syncMessage,
   vaultUnlocked,
   onSyncNow,
+  onAddManualDraw,
   onOpenVaultTab,
 }: StatsArchiveViewProps) {
   const [queryText, setQueryText] = useState("");
   const [limit, setLimit] = useState(20);
+  const [showManualForm, setShowManualForm] = useState(false);
+  const [manualDate, setManualDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [manualNumsText, setManualNumsText] = useState("");
+  const [manualJolly, setManualJolly] = useState("");
+  const [manualSuperStar, setManualSuperStar] = useState("");
+  const [manualError, setManualError] = useState<string | null>(null);
+  const [manualSuccess, setManualSuccess] = useState<string | null>(null);
+
+  const handleManualSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setManualError(null);
+    setManualSuccess(null);
+
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(manualDate)) {
+      setManualError("Seleziona una data valida.");
+      return;
+    }
+    const rawParts = manualNumsText
+      .trim()
+      .split(/[\s,;.\-/]+/)
+      .filter(Boolean)
+      .map(Number);
+
+    if (
+      rawParts.length !== 6 ||
+      rawParts.some((n) => !Number.isInteger(n) || n < 1 || n > 90) ||
+      new Set(rawParts).size !== 6
+    ) {
+      setManualError("Inserisci esattamente 6 numeri diversi compresi tra 1 e 90 (es. 3 27 37 61 62 67).");
+      return;
+    }
+
+    const parsedJolly = manualJolly.trim() ? Number(manualJolly.trim()) : null;
+    if (
+      parsedJolly !== null &&
+      (!Number.isInteger(parsedJolly) || parsedJolly < 1 || parsedJolly > 90)
+    ) {
+      setManualError("Il numero Jolly deve essere compreso tra 1 e 90.");
+      return;
+    }
+
+    const parsedSS = manualSuperStar.trim() ? Number(manualSuperStar.trim()) : null;
+    if (parsedSS !== null && (!Number.isInteger(parsedSS) || parsedSS < 1 || parsedSS > 90)) {
+      setManualError("Il numero SuperStar deve essere compreso tra 1 e 90.");
+      return;
+    }
+
+    const [y, m, d] = manualDate.split("-");
+    const sortedNums = [...rawParts].sort((a, b) => a - b);
+    await onAddManualDraw({
+      dateIso: manualDate,
+      dateDisplay: `${d}/${m}/${y}`,
+      concorso: null,
+      numbers: sortedNums,
+      jolly: parsedJolly,
+      superStar: parsedSS,
+      source: "firestore",
+    });
+    setManualNumsText("");
+    setManualJolly("");
+    setManualSuperStar("");
+    setShowManualForm(false);
+    setManualSuccess(`Estrazione del ${d}/${m}/${y} salvata nell'archivio.`);
+  };
 
   const filteredDraws = useMemo(() => {
     const q = queryText.trim();
@@ -67,7 +134,7 @@ export function StatsArchiveView({
               <strong className="text-slate-200">{index.latestDraw?.dateDisplay ?? "N/D"}</strong>
             </p>
           </div>
-          {vaultUnlocked ? (
+          <div className="flex flex-wrap gap-2">
             <button
               type="button"
               disabled={syncing}
@@ -79,22 +146,89 @@ export function StatsArchiveView({
               }`}
             >
               <RefreshCw className={`h-4 w-4 ${syncing ? "animate-spin" : ""}`} />
-              {syncing ? "Sincronizzo..." : "Aggiorna via Gemini"}
+              {syncing ? "Sincronizzo..." : "Aggiorna Archivio"}
             </button>
-          ) : (
             <button
               type="button"
-              onClick={onOpenVaultTab}
-              className="min-h-[44px] rounded-xl bg-slate-800 px-3 py-2 text-xs font-semibold text-amber-200 ring-1 ring-amber-400/40"
+              onClick={() => {
+                setShowManualForm((v) => !v);
+                setManualError(null);
+              }}
+              className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl bg-slate-800 px-3 py-2 text-xs font-bold text-slate-200 ring-1 ring-white/10"
             >
-              Sblocca Vault per Sync Live
+              <PlusCircle className="h-4 w-4 text-emerald-400" />
+              {showManualForm ? "Chiudi" : "Inserisci Estrazione"}
             </button>
-          )}
+            {!vaultUnlocked && (
+              <button
+                type="button"
+                onClick={onOpenVaultTab}
+                className="min-h-[44px] rounded-xl bg-slate-800 px-3 py-2 text-xs font-semibold text-amber-200 ring-1 ring-amber-400/40"
+              >
+                Configura Vault AI
+              </button>
+            )}
+          </div>
         </div>
         {syncMessage && (
           <p className="rounded-xl bg-slate-950/70 px-3 py-2 text-xs text-slate-200">
             {syncMessage}
           </p>
+        )}
+        {manualSuccess && (
+          <p className="rounded-xl bg-emerald-500/15 border border-emerald-400/35 px-3 py-2 text-xs text-emerald-200">
+            {manualSuccess}
+          </p>
+        )}
+
+        {showManualForm && (
+          <form onSubmit={handleManualSubmit} className="space-y-2.5 pt-2 border-t border-white/10">
+            <p className="text-xs font-bold text-slate-200">
+              Inserimento manuale rapido (salvato su questo dispositivo e su Cloud Firestore)
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+              <input
+                type="date"
+                value={manualDate}
+                onChange={(e) => setManualDate(e.target.value)}
+                className="min-h-[42px] rounded-xl bg-slate-950 px-3 text-xs text-white ring-1 ring-white/15"
+              />
+              <input
+                type="text"
+                value={manualNumsText}
+                onChange={(e) => setManualNumsText(e.target.value)}
+                placeholder="6 numeri (es. 3 27 37 61 62 67)"
+                className="sm:col-span-3 min-h-[42px] rounded-xl bg-slate-950 px-3 text-xs text-white ring-1 ring-white/15"
+              />
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              <input
+                type="number"
+                min={1}
+                max={90}
+                value={manualJolly}
+                onChange={(e) => setManualJolly(e.target.value)}
+                placeholder="Jolly (opz.)"
+                className="min-h-[42px] rounded-xl bg-slate-950 px-3 text-xs text-white ring-1 ring-white/15"
+              />
+              <input
+                type="number"
+                min={1}
+                max={90}
+                value={manualSuperStar}
+                onChange={(e) => setManualSuperStar(e.target.value)}
+                placeholder="SuperStar (opz.)"
+                className="min-h-[42px] rounded-xl bg-slate-950 px-3 text-xs text-white ring-1 ring-white/15"
+              />
+              <button
+                type="submit"
+                className="col-span-2 sm:col-span-1 min-h-[42px] rounded-xl bg-emerald-500 px-4 text-xs font-extrabold text-slate-950"
+              >
+                Salva Concorso
+              </button>
+            </div>
+            {manualError && <p className="text-xs text-rose-300">{manualError}</p>}
+          </form>
         )}
       </section>
 

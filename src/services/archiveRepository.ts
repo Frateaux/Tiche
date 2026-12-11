@@ -102,3 +102,28 @@ export async function loadInitialArchive(
     cloudDeltaCount: cloudDelta.length,
   };
 }
+
+const GITHUB_SNAPSHOT_URL =
+  "https://raw.githubusercontent.com/Frateaux/Tiche/main/public/data/historical_draws.json";
+
+/**
+ * Fetches latest draws committed to the public GitHub repository (zero API quota cost).
+ */
+export async function fetchRemoteGitHubArchiveDraws(afterDateIso: string): Promise<DrawRecord[]> {
+  try {
+    const resp = await fetch(`${GITHUB_SNAPSHOT_URL}?t=${Date.now()}`, { cache: "no-store" });
+    if (!resp.ok) return [];
+    const json = (await resp.json()) as ArchiveSnapshotFile;
+    if (!Array.isArray(json.draws)) return [];
+    return json.draws.filter(
+      (d) =>
+        d &&
+        typeof d.dateIso === "string" &&
+        d.dateIso > afterDateIso &&
+        Array.isArray(d.numbers) &&
+        d.numbers.length === 6
+    );
+  } catch {
+    return [];
+  }
+}

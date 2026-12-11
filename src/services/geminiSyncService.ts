@@ -5,9 +5,10 @@ import type { DrawRecord, GeneratedLine } from "../engine/types";
 export const GEMINI_DEFAULT_MODEL = "gemini-3.5-flash-lite";
 const GEMINI_FALLBACK_MODELS = [
   "gemini-3.5-flash-lite",
-  "gemini-3.5-flash",
-  "gemini-3-flash-preview",
   "gemini-2.5-flash-lite",
+  "gemini-3-flash-preview",
+  "gemini-3.5-flash",
+  "gemini-2.5-flash",
 ];
 
 let resolvedModelCache: string | null = null;
@@ -24,11 +25,44 @@ function isModelNotFoundError(err: unknown): boolean {
   );
 }
 
+export function isQuotaOrRateLimitError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  const lower = msg.toLowerCase();
+  return (
+    lower.includes("429") ||
+    lower.includes("resource_exhausted") ||
+    lower.includes("exceeded your current quota") ||
+    lower.includes("rate limit")
+  );
+}
+
+export function formatGeminiUserError(err: unknown): string {
+  const msg = err instanceof Error ? err.message : String(err);
+  const lower = msg.toLowerCase();
+  if (isQuotaOrRateLimitError(err)) {
+    return "Quota gratuita Gemini temporaneamente esaurita (429). Usa l'aggiornamento gratuito dall'archivio GitHub/Cloud o inserisci manualmente l'estrazione nella scheda Archivio (verifica i limiti su https://ai.dev/rate-limit).";
+  }
+  if (
+    lower.includes("401") ||
+    lower.includes("unauthenticated") ||
+    lower.includes("api key not valid") ||
+    lower.includes("access_token_type_unsupported")
+  ) {
+    return "Chiave API Gemini non valida o bloccata (401). Crea o verifica la chiave su https://aistudio.google.com/apikey (con restrizione 'Generative Language API') e risalvala nel Vault.";
+  }
+  if (lower.includes("403") || lower.includes("permission_denied")) {
+    return "Accesso negato alla Gemini API (403). Verifica i permessi della chiave API in Google Cloud / AI Studio.";
+  }
+  return msg;
+}
+
 async function discoverAvailableGeminiModel(apiKey: string): Promise<string | null> {
   try {
-    const resp = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`
-    );
+    const resp = await fetch("https://generativelanguage.googleapis.com/v1beta/models", {
+      headers: {
+        "x-goog-api-key": apiKey,
+      },
+    });
     if (!resp.ok) return null;
     const data = (await resp.json()) as {
       models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
@@ -45,6 +79,7 @@ async function discoverAvailableGeminiModel(apiKey: string): Promise<string | nu
 
     const preferred =
       eligible.find((name) => name.includes("3.5-flash-lite")) ??
+      eligible.find((name) => name.includes("2.5-flash-lite")) ??
       eligible.find((name) => name.includes("3.5-flash")) ??
       eligible.find((name) => name.includes("flash")) ??
       eligible[0] ??
@@ -77,24 +112,28 @@ async function generateContentResilient(
       return response;
     } catch (err) {
       lastErr = err;
-      if (!isModelNotFoundError(err)) {
-        throw err;
+      if (!isModelNotFoundError(err) && !isQuotaOrRateLimitError(err)) {
+        throw new Error(formatGeminiUserError(err));
       }
     }
   }
 
   const discovered = await discoverAvailableGeminiModel(apiKey);
   if (discovered && !candidates.includes(discovered)) {
-    const response = await ai.models.generateContent({
-      model: discovered,
-      contents,
-      config,
-    });
-    resolvedModelCache = discovered;
-    return response;
+    try {
+      const response = await ai.models.generateContent({
+        model: discovered,
+        contents,
+        config,
+      });
+      resolvedModelCache = discovered;
+      return response;
+    } catch (err) {
+      lastErr = err;
+    }
   }
 
-  throw lastErr;
+  throw new Error(formatGeminiUserError(lastErr));
 }
 
 interface RawGeminiDraw {

@@ -38,6 +38,7 @@ import type {
 } from "./engine/types";
 import {
   checkIsSyncRecommended,
+  fetchRemoteGitHubArchiveDraws,
   loadInitialArchive,
   mergeDrawLists,
 } from "./services/archiveRepository";
@@ -248,37 +249,86 @@ export function App() {
   }, [index, rulesConfig]);
 
   const handleSyncDrawsNow = useCallback(async () => {
-    if (!geminiKeyInRam || syncing) return;
-    const latestIso = index.latestDraw?.dateIso ?? "2026-12-05";
+    if (syncing) return;
+    let latestIso = index.latestDraw?.dateIso ?? "2026-12-05";
     setSyncing(true);
-    setSyncMessage("Ricerca ultimi concorsi ufficiali tramite Gemini Search Grounding...");
+    setSyncMessage("Controllo nuove estrazioni su archivio GitHub/Cloud...");
     try {
-      const { draws: foundDraws, groundingSources } = await syncMissingDrawsWithGemini(
-        latestIso,
-        geminiKeyInRam
-      );
-      if (foundDraws.length === 0) {
-        setSyncMessage(`Archivio già aggiornato all'ultimo concorso (${index.latestDraw?.dateDisplay ?? latestIso}).`);
-      } else {
-        await saveLocalDrawsDelta(foundDraws);
-        if (ownerAuthorized) {
-          await saveDrawsToCloud(foundDraws);
+      const freeUpdates: DrawRecord[] = [];
+
+      const remoteGitHubDraws = await fetchRemoteGitHubArchiveDraws(latestIso);
+      if (remoteGitHubDraws.length > 0) {
+        freeUpdates.push(...remoteGitHubDraws);
+      }
+
+      if (ownerAuthorized) {
+        const cloudDraws = await loadDrawsDeltaFromCloud(latestIso);
+        if (cloudDraws.length > 0) {
+          freeUpdates.push(...cloudDraws);
         }
-        setDraws((prev) => mergeDrawLists(prev, foundDraws));
+      }
+
+      const mergedFree = mergeDrawLists(freeUpdates);
+      if (mergedFree.length > 0) {
+        await saveLocalDrawsDelta(mergedFree);
+        if (ownerAuthorized) {
+          await saveDrawsToCloud(mergedFree);
+        }
+        setDraws((prev) => mergeDrawLists(prev, mergedFree));
+        latestIso = mergedFree[0].dateIso;
+      }
+
+      const stillNeedsSync = checkIsSyncRecommended(latestIso);
+      if (stillNeedsSync && geminiKeyInRam) {
+        setSyncMessage("Ricerca ultimi concorsi ufficiali tramite Gemini Search Grounding...");
+        const { draws: foundDraws, groundingSources } = await syncMissingDrawsWithGemini(
+          latestIso,
+          geminiKeyInRam
+        );
+        if (foundDraws.length > 0) {
+          await saveLocalDrawsDelta(foundDraws);
+          if (ownerAuthorized) {
+            await saveDrawsToCloud(foundDraws);
+          }
+          setDraws((prev) => mergeDrawLists(prev, foundDraws));
+          setSyncMessage(
+            `Aggiunte ${foundDraws.length} nuove estrazioni!${
+              groundingSources.length > 0 ? ` Fonti verificate: ${groundingSources.length}.` : ""
+            }`
+          );
+          return;
+        }
+      }
+
+      if (mergedFree.length > 0) {
         setSyncMessage(
-          `Aggiunte ${foundDraws.length} nuove estrazioni!${
-            groundingSources.length > 0 ? ` Fonti verificate: ${groundingSources.length}.` : ""
-          }`
+          `Archivio aggiornato gratuitamente con ${mergedFree.length} nuove estrazioni (fino al ${mergedFree[0].dateDisplay})!`
+        );
+      } else if (stillNeedsSync && !geminiKeyInRam) {
+        setSyncMessage(
+          `Nessuna nuova estrazione ancora sul feed gratuito. Puoi inserire manualmente l'estrazione nella scheda Archivio o sbloccare il Vault AI.`
+        );
+      } else {
+        setSyncMessage(
+          `Archivio già aggiornato all'ultimo concorso (${index.latestDraw?.dateDisplay ?? latestIso}).`
         );
       }
     } catch (err) {
       setSyncMessage(
-        err instanceof Error ? err.message : "Errore durante la sincronizzazione con Gemini."
+        err instanceof Error ? err.message : "Errore durante l'aggiornamento dell'archivio."
       );
     } finally {
       setSyncing(false);
     }
   }, [geminiKeyInRam, syncing, index.latestDraw, ownerAuthorized]);
+
+  const handleAddManualDraw = async (draw: DrawRecord) => {
+    await saveLocalDrawsDelta([draw]);
+    if (ownerAuthorized) {
+      await saveDrawsToCloud([draw]);
+    }
+    setDraws((prev) => mergeDrawLists(prev, [draw]));
+  };
 
   // Automatic check once per session when vault is unlocked and a newer draw is expected
   useEffect(() => {
@@ -473,22 +523,20 @@ export function App() {
           </div>
 
           <div className="flex items-center gap-1.5">
-            {geminiKeyInRam && (
-              <button
-                type="button"
-                onClick={handleSyncDrawsNow}
-                disabled={syncing}
-                title="Sincronizza estrazioni con Gemini"
-                className={`min-h-[36px] inline-flex items-center gap-1 rounded-full px-2.5 text-[11px] font-bold ${
-                  syncRecommended
-                    ? "bg-amber-400 text-slate-950"
-                    : "bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30"
-                }`}
-              >
-                <RefreshCw className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`} />
-                <span className="hidden sm:inline">{syncing ? "Sync..." : "Aggiorna"}</span>
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={handleSyncDrawsNow}
+              disabled={syncing}
+              title="Aggiorna estrazioni archivio"
+              className={`min-h-[36px] inline-flex items-center gap-1 rounded-full px-2.5 text-[11px] font-bold ${
+                syncRecommended
+                  ? "bg-amber-400 text-slate-950"
+                  : "bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30"
+              }`}
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`} />
+              <span className="hidden sm:inline">{syncing ? "Sync..." : "Aggiorna"}</span>
+            </button>
 
             <button
               type="button"
@@ -565,6 +613,7 @@ export function App() {
             syncMessage={syncMessage}
             vaultUnlocked={Boolean(geminiKeyInRam)}
             onSyncNow={handleSyncDrawsNow}
+            onAddManualDraw={handleAddManualDraw}
             onOpenVaultTab={() => setActiveTab("regole")}
           />
         )}

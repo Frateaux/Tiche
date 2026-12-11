@@ -6,6 +6,7 @@ import argparse
 import csv
 import json
 import os
+import re
 import shutil
 import sys
 import urllib.error
@@ -20,6 +21,21 @@ GNTN_ENDPOINTS = (
     "https://www.gntn-pgd.it/gntn-info-web/rest/gioco/superenalotto/estrazioni/archivio",
     "https://www.gntn-pgd.it/gntn-info-web/rest/gioco/superenalotto/estrazioni/ultimoconcorso",
 )
+
+ITALIAN_MONTHS = {
+    "gennaio": 1,
+    "febbraio": 2,
+    "marzo": 3,
+    "aprile": 4,
+    "maggio": 5,
+    "giugno": 6,
+    "luglio": 7,
+    "agosto": 8,
+    "settembre": 9,
+    "ottobre": 10,
+    "novembre": 11,
+    "dicembre": 12,
+}
 
 
 def fetch_json(url: str, timeout: int = 15) -> Any:
@@ -112,6 +128,95 @@ def extract_draws_from_gntn_payload(payload: Any) -> list[DrawRecord]:
             )
         )
     return parsed
+
+
+def fetch_text(url: str, timeout: int = 15) -> str:
+    """Fetch HTML/text payload with browser-like headers."""
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36"
+            ),
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "it-IT,it;q=0.9",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read().decode("utf-8", errors="ignore")
+
+
+def extract_draws_from_superenalotto_com(html: str) -> list[DrawRecord]:
+    """Parse draw blocks from superenalotto.com yearly archive HTML."""
+    blocks = re.split(r'<div\s+class="boxArchiveNumbers">', html)
+    parsed: list[DrawRecord] = []
+
+    for block in blocks[1:]:
+        date_match = re.search(
+            r'<div\s+class="boxarchiveDate">\s*(\d{1,2})\s+([a-zA-Zàèéìòù]+)\s+(\d{4})\s*</div>',
+            block,
+        )
+        if not date_match:
+            continue
+        day = int(date_match.group(1))
+        month_name = date_match.group(2).strip().lower()
+        year = int(date_match.group(3))
+        month = ITALIAN_MONTHS.get(month_name)
+        if not month:
+            continue
+        try:
+            dt = date(year, month, day)
+        except ValueError:
+            continue
+
+        main_raw = re.findall(r'<div\s+class="boxArchiveNumber">\s*(\d{1,2})\s*</div>', block)
+        if len(main_raw) != 6:
+            continue
+        nums = sorted(int(x) for x in main_raw)
+        if len(set(nums)) != 6 or any(not 1 <= n <= 90 for n in nums):
+            continue
+
+        jolly_match = re.search(r'<div\s+class="boxArchiveNumber\s+boxArchiveNumberRed">\s*(\d{1,2})', block)
+        ss_match = re.search(r'<div\s+class="boxArchiveNumber\s+boxArchiveNumberstar">\s*(\d{1,2})', block)
+        jolly = int(jolly_match.group(1)) if jolly_match else None
+        super_star = int(ss_match.group(1)) if ss_match else None
+        if jolly is not None and not 1 <= jolly <= 90:
+            jolly = None
+        if super_star is not None and not 1 <= super_star <= 90:
+            super_star = None
+
+        parsed.append(
+            DrawRecord(
+                date_iso=dt.isoformat(),
+                date_display=dt.strftime("%d/%m/%Y"),
+                concorso=None,
+                numbers=nums,
+                jolly=jolly,
+                super_star=super_star,
+            )
+        )
+    return parsed
+
+
+def fetch_new_draws_from_superenalotto_com(latest_date_iso: str) -> list[DrawRecord]:
+    """Query superenalotto.com yearly result pages for draws newer than latest_date_iso."""
+    found: dict[str, DrawRecord] = {}
+    today_dt = date.today()
+    today_iso = today_dt.isoformat()
+    start_year = max(2006, int(latest_date_iso[:4]))
+
+    for year in range(start_year, today_dt.year + 1):
+        url = f"https://www.superenalotto.com/risultati/{year}"
+        try:
+            html = fetch_text(url)
+            for rec in extract_draws_from_superenalotto_com(html):
+                if latest_date_iso < rec.date_iso <= today_iso:
+                    found[rec.date_iso] = rec
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            print(f"[WARN] Could not read {url}: {exc}", file=sys.stderr)
+
+    return sorted(found.values(), key=lambda r: r.date_iso, reverse=True)
 
 
 def fetch_new_draws_from_gntn(latest_date_iso: str) -> list[DrawRecord]:
@@ -207,7 +312,9 @@ def main() -> int:
         print(f"Verify-only OK: {snapshot['count']} draws in {SNAPSHOT_PATH}")
         return 0
 
-    new_draws = fetch_new_draws_from_gntn(latest_date_iso)
+    new_draws = fetch_new_draws_from_superenalotto_com(latest_date_iso)
+    if not new_draws:
+        new_draws = fetch_new_draws_from_gntn(latest_date_iso)
     if not new_draws:
         print("Archive is already up to date (no newer draws returned by remote feed).")
         build_snapshot(CSV_PATH, SNAPSHOT_PATH)

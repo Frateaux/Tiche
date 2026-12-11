@@ -19,9 +19,11 @@ function loadSnapshotIndex() {
 describe("Tiche 30 Statistical Rules", () => {
   const index = loadSnapshotIndex();
 
-  it("loads full historical archive of 3293 draws", () => {
-    expect(index.totalDraws).toBeGreaterThanOrEqual(3293);
-    expect(index.latestDraw?.numbers).toEqual([3, 4, 21, 26, 67, 79]);
+  it("loads full historical archive including latest draws", () => {
+    expect(index.totalDraws).toBeGreaterThanOrEqual(3294);
+    expect(index.latestDraw?.numbers).toHaveLength(6);
+    const dec5 = index.draws.find((d) => d.dateIso === "2026-12-05");
+    expect(dec5?.numbers).toEqual([3, 4, 21, 26, 67, 79]);
   });
 
   it("rejects historical duplicates (R01), historical 5-matches (R02), and ombra +-1 including circular 1<->90 (R03)", () => {

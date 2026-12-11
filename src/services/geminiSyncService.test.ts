@@ -1,9 +1,27 @@
 import { describe, expect, it } from "vitest";
-import { GEMINI_DEFAULT_MODEL, validateGeminiDraws } from "./geminiSyncService";
+import {
+  GEMINI_DEFAULT_MODEL,
+  formatGeminiUserError,
+  validateGeminiDraws,
+} from "./geminiSyncService";
 
 describe("geminiSyncService", () => {
   it("uses gemini-3.5-flash-lite as the default model", () => {
     expect(GEMINI_DEFAULT_MODEL).toBe("gemini-3.5-flash-lite");
+  });
+
+  it("formats 429 quota and 401 auth errors cleanly in Italian", () => {
+    const err429 = formatGeminiUserError(
+      new Error('{"error":{"code":429,"status":"RESOURCE_EXHAUSTED"}}')
+    );
+    expect(err429).toContain("429");
+    expect(err429).toContain("Quota gratuita Gemini");
+
+    const err401 = formatGeminiUserError(
+      new Error('{"error":{"code":401,"status":"UNAUTHENTICATED"}}')
+    );
+    expect(err401).toContain("401");
+    expect(err401).toContain("Chiave API Gemini non valida");
   });
 
   it("validates and filters Gemini draw payloads strictly", () => {
