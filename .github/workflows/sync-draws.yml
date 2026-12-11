@@ -2,7 +2,7 @@ name: Agente Autonomo Estrazioni SuperEnalotto
 
 on:
   schedule:
-    # Martedì, Giovedì, Venerdì, Sabato post-estrazione (UTC 19:30, 20:15, 21:15) + recupero quotidiano mattina
+    # Martedi, Giovedi, Venerdi, Sabato post-estrazione (UTC 19:30, 20:15, 21:15) + recupero quotidiano mattina
     - cron: "30 19 * * 2,4,5,6"
     - cron: "15 20,21 * * 2,4,5,6"
     - cron: "30 7 * * *"
@@ -23,14 +23,14 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install optional Firebase Admin SDK (if secret configured)
-        if: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON != '' }}
-        run: pip install firebase-admin
-
-      - name: Agente Tiche — aggiorna estrazioni da fonti pubbliche
+      - name: Agente Tiche - aggiorna estrazioni da fonti pubbliche
         env:
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
-        run: python scripts/sync_draws.py
+        run: |
+          if [ -n "$FIREBASE_SERVICE_ACCOUNT_JSON" ]; then
+            pip install firebase-admin
+          fi
+          python scripts/sync_draws.py
 
       - name: Commit e push archivio aggiornato
         run: |
@@ -46,15 +46,15 @@ jobs:
           fi
 
       - name: Setup Node.js
-        if: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON != '' && secrets.FIREBASE_PROJECT_ID != '' }}
         uses: actions/setup-node@v4
         with:
           node-version: "22"
           cache: "npm"
 
-      - name: Build & Deploy PWA to Firebase Hosting
-        if: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON != '' && secrets.FIREBASE_PROJECT_ID != '' }}
+      - name: Build e Deploy Firebase Hosting (se configurato)
         env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
           VITE_FIREBASE_API_KEY: ${{ secrets.VITE_FIREBASE_API_KEY }}
           VITE_FIREBASE_AUTH_DOMAIN: ${{ secrets.VITE_FIREBASE_AUTH_DOMAIN }}
           VITE_FIREBASE_PROJECT_ID: ${{ secrets.VITE_FIREBASE_PROJECT_ID }}
@@ -63,6 +63,10 @@ jobs:
           VITE_FIREBASE_APP_ID: ${{ secrets.VITE_FIREBASE_APP_ID }}
           VITE_OWNER_EMAIL: ${{ secrets.VITE_OWNER_EMAIL }}
         run: |
-          npm ci
-          npm run build
-          npx -y firebase-tools@latest deploy --only hosting,firestore:rules --project "${{ secrets.FIREBASE_PROJECT_ID }}"
+          if [ -n "$FIREBASE_SERVICE_ACCOUNT_JSON" ] && [ -n "$FIREBASE_PROJECT_ID" ]; then
+            npm ci
+            npm run build
+            npx -y firebase-tools@latest deploy --only hosting,firestore:rules --project "$FIREBASE_PROJECT_ID"
+          else
+            echo "Secrets Firebase non impostati su GitHub: solo archivio sincronizzato."
+          fi
