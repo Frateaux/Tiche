@@ -1,4 +1,4 @@
-"""Synchronizes missing SuperEnalotto draws from GNTN/Sisal feed into CSV, JSON snapshot, and Firestore."""
+"""Autonomous SuperEnalotto draw synchronization agent (superenalotto.net + superenalotto.com)."""
 
 from __future__ import annotations
 
@@ -17,11 +17,6 @@ from typing import Any
 
 from build_archive_snapshot import CSV_PATH, SNAPSHOT_PATH, DrawRecord, build_snapshot, parse_csv_archive
 
-GNTN_ENDPOINTS = (
-    "https://www.gntn-pgd.it/gntn-info-web/rest/gioco/superenalotto/estrazioni/archivio",
-    "https://www.gntn-pgd.it/gntn-info-web/rest/gioco/superenalotto/estrazioni/ultimoconcorso",
-)
-
 ITALIAN_MONTHS = {
     "gennaio": 1,
     "febbraio": 2,
@@ -36,98 +31,6 @@ ITALIAN_MONTHS = {
     "novembre": 11,
     "dicembre": 12,
 }
-
-
-def fetch_json(url: str, timeout: int = 15) -> Any:
-    """Fetch JSON payload with browser-like headers."""
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": "Mozilla/5.0 (compatible; TicheSuperEnalottoBot/1.0)",
-            "Accept": "application/json, text/plain, */*",
-        },
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
-
-
-def parse_gntn_date(raw_date: Any) -> date | None:
-    """Parse Unix epoch milliseconds, ISO date, or DD/MM/YYYY date from GNTN payloads."""
-    if isinstance(raw_date, (int, float)):
-        ts = raw_date / 1000.0 if raw_date > 1e11 else float(raw_date)
-        return datetime.fromtimestamp(ts, tz=timezone.utc).date()
-    if isinstance(raw_date, str):
-        text = raw_date.strip()
-        for fmt in ("%Y-%m-%d", "%d/%m/%Y"):
-            try:
-                return datetime.strptime(text[:10], fmt).date()
-            except ValueError:
-                continue
-    return None
-
-
-def extract_draws_from_gntn_payload(payload: Any) -> list[DrawRecord]:
-    """Normalize diverse GNTN/Sisal REST structures into validated DrawRecord objects."""
-    candidates: list[dict[str, Any]] = []
-    if isinstance(payload, list):
-        candidates = [item for item in payload if isinstance(item, dict)]
-    elif isinstance(payload, dict):
-        for key in ("concorsi", "estrazioni", "items", "data"):
-            nested = payload.get(key)
-            if isinstance(nested, list):
-                candidates.extend(item for item in nested if isinstance(item, dict))
-        if not candidates:
-            candidates.append(payload)
-
-    parsed: list[DrawRecord] = []
-    for item in candidates:
-        raw_date = item.get("dataEstrazione") or item.get("data") or item.get("date")
-        dt = parse_gntn_date(raw_date)
-        if dt is None:
-            continue
-
-        combo = item.get("combinazioneVincente") if isinstance(item.get("combinazioneVincente"), dict) else item
-        raw_nums = combo.get("estratti") or combo.get("numeri") or combo.get("numbers")
-        if not isinstance(raw_nums, list) or len(raw_nums) != 6:
-            continue
-        try:
-            nums = sorted(int(x) for x in raw_nums)
-        except (TypeError, ValueError):
-            continue
-        if len(set(nums)) != 6 or any(not 1 <= n <= 90 for n in nums):
-            continue
-
-        jolly_raw = combo.get("numeroJolly") or combo.get("jolly") or item.get("jolly")
-        ss_raw = combo.get("superstar") or combo.get("superStar") or item.get("superstar")
-        try:
-            jolly = int(jolly_raw) if jolly_raw not in (None, "") else None
-            super_star = int(ss_raw) if ss_raw not in (None, "") else None
-        except (TypeError, ValueError):
-            jolly, super_star = None, None
-
-        if jolly is not None and not 1 <= jolly <= 90:
-            jolly = None
-        if super_star is not None and not 1 <= super_star <= 90:
-            super_star = None
-
-        concorso_obj = item.get("concorso")
-        concorso = None
-        if isinstance(concorso_obj, dict) and concorso_obj.get("numero") is not None:
-            concorso = str(concorso_obj["numero"])
-        elif concorso_obj not in (None, ""):
-            concorso = str(concorso_obj)
-
-        parsed.append(
-            DrawRecord(
-                date_iso=dt.isoformat(),
-                date_display=dt.strftime("%d/%m/%Y"),
-                concorso=concorso,
-                numbers=nums,
-                jolly=jolly,
-                super_star=super_star,
-            )
-        )
-    return parsed
 
 
 def fetch_text(url: str, timeout: int = 15) -> str:
@@ -145,6 +48,53 @@ def fetch_text(url: str, timeout: int = 15) -> str:
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return resp.read().decode("utf-8", errors="ignore")
+
+
+def extract_draws_from_superenalotto_net(html: str) -> list[DrawRecord]:
+    """Parse draw table rows from superenalotto.net yearly archive HTML."""
+    rows = re.findall(r"<tr\b[^>]*>([\s\S]*?)</tr>", html, flags=re.IGNORECASE)
+    parsed: list[DrawRecord] = []
+
+    for row in rows:
+        date_match = re.search(r'/estrazioni/(\d{2})-(\d{2})-(\d{4})"', row)
+        if not date_match:
+            continue
+        day, month, year = int(date_match.group(1)), int(date_match.group(2)), int(date_match.group(3))
+        try:
+            dt = date(year, month, day)
+        except ValueError:
+            continue
+
+        main_raw = re.findall(r"<li>\s*(\d{1,2})\s*</li>", row)
+        if len(main_raw) != 6:
+            continue
+        nums = sorted(int(x) for x in main_raw)
+        if len(set(nums)) != 6 or any(not 1 <= n <= 90 for n in nums):
+            continue
+
+        conc_match = re.search(r'<span\s+class="drawNumber"[^>]*>\s*(\d+)/\d+\s*</span>', row)
+        concorso = conc_match.group(1) if conc_match else None
+
+        jolly_match = re.search(r'<li\s+class="jolly">\s*(\d{1,2})\s*</li>', row)
+        ss_match = re.search(r'<li\s+class="superstar">\s*(\d{1,2})\s*</li>', row)
+        jolly = int(jolly_match.group(1)) if jolly_match else None
+        super_star = int(ss_match.group(1)) if ss_match else None
+        if jolly is not None and not 1 <= jolly <= 90:
+            jolly = None
+        if super_star is not None and not 1 <= super_star <= 90:
+            super_star = None
+
+        parsed.append(
+            DrawRecord(
+                date_iso=dt.isoformat(),
+                date_display=dt.strftime("%d/%m/%Y"),
+                concorso=concorso,
+                numbers=nums,
+                jolly=jolly,
+                super_star=super_star,
+            )
+        )
+    return parsed
 
 
 def extract_draws_from_superenalotto_com(html: str) -> list[DrawRecord]:
@@ -199,39 +149,28 @@ def extract_draws_from_superenalotto_com(html: str) -> list[DrawRecord]:
     return parsed
 
 
-def fetch_new_draws_from_superenalotto_com(latest_date_iso: str) -> list[DrawRecord]:
-    """Query superenalotto.com yearly result pages for draws newer than latest_date_iso."""
+def fetch_new_draws_from_public_sources(latest_date_iso: str) -> list[DrawRecord]:
+    """Fetch draws newer than latest_date_iso from superenalotto.net (primary) + superenalotto.com (backup)."""
     found: dict[str, DrawRecord] = {}
     today_dt = date.today()
     today_iso = today_dt.isoformat()
     start_year = max(2006, int(latest_date_iso[:4]))
 
     for year in range(start_year, today_dt.year + 1):
-        url = f"https://www.superenalotto.com/risultati/{year}"
-        try:
-            html = fetch_text(url)
-            for rec in extract_draws_from_superenalotto_com(html):
-                if latest_date_iso < rec.date_iso <= today_iso:
-                    found[rec.date_iso] = rec
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            print(f"[WARN] Could not read {url}: {exc}", file=sys.stderr)
-
-    return sorted(found.values(), key=lambda r: r.date_iso, reverse=True)
-
-
-def fetch_new_draws_from_gntn(latest_date_iso: str) -> list[DrawRecord]:
-    """Query GNTN endpoints and return validated draws newer than latest_date_iso."""
-    found: dict[str, DrawRecord] = {}
-    today_iso = date.today().isoformat()
-
-    for url in GNTN_ENDPOINTS:
-        try:
-            payload = fetch_json(url)
-            for rec in extract_draws_from_gntn_payload(payload):
-                if latest_date_iso < rec.date_iso <= today_iso:
-                    found[rec.date_iso] = rec
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
-            print(f"[WARN] Could not read {url}: {exc}", file=sys.stderr)
+        # Backup source first, then primary source overwrites if it also has concorso number
+        for url, parser_fn in (
+            (f"https://www.superenalotto.com/risultati/{year}", extract_draws_from_superenalotto_com),
+            (f"https://www.superenalotto.net/risultati/{year}", extract_draws_from_superenalotto_net),
+        ):
+            try:
+                html = fetch_text(url)
+                for rec in parser_fn(html):
+                    if latest_date_iso < rec.date_iso <= today_iso:
+                        existing = found.get(rec.date_iso)
+                        if not existing or (rec.concorso and not existing.concorso):
+                            found[rec.date_iso] = rec
+            except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                print(f"[WARN] Could not read {url}: {exc}", file=sys.stderr)
 
     return sorted(found.values(), key=lambda r: r.date_iso, reverse=True)
 
@@ -288,7 +227,7 @@ def push_new_draws_to_firestore(new_draws: list[DrawRecord]) -> None:
                 "numbers": rec.numbers,
                 "jolly": rec.jolly,
                 "superStar": rec.super_star,
-                "source": "github_actions_gntn",
+                "source": "github_actions_agent",
                 "updatedAt": datetime.now(timezone.utc).isoformat(),
             },
             merge=True,
@@ -298,7 +237,7 @@ def push_new_draws_to_firestore(new_draws: list[DrawRecord]) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Tiche SuperEnalotto archive sync")
+    parser = argparse.ArgumentParser(description="Tiche autonomous SuperEnalotto archive agent")
     parser.add_argument("--verify-only", action="store_true", help="Validate CSV and rebuild JSON snapshot without network calls")
     parser.add_argument("--dry-run", action="store_true", help="Check remote feeds without modifying CSV or Firestore")
     args = parser.parse_args()
@@ -312,17 +251,15 @@ def main() -> int:
         print(f"Verify-only OK: {snapshot['count']} draws in {SNAPSHOT_PATH}")
         return 0
 
-    new_draws = fetch_new_draws_from_superenalotto_com(latest_date_iso)
+    new_draws = fetch_new_draws_from_public_sources(latest_date_iso)
     if not new_draws:
-        new_draws = fetch_new_draws_from_gntn(latest_date_iso)
-    if not new_draws:
-        print("Archive is already up to date (no newer draws returned by remote feed).")
+        print("Archive is already up to date (no newer draws returned by public sources).")
         build_snapshot(CSV_PATH, SNAPSHOT_PATH)
         return 0
 
     print(f"Found {len(new_draws)} new draw(s):")
     for rec in new_draws:
-        print(f"  - {rec.date_display} ({rec.date_iso}): {rec.numbers} J:{rec.jolly} SS:{rec.super_star}")
+        print(f"  - {rec.date_display} ({rec.date_iso}) #{rec.concorso or '-'}: {rec.numbers} J:{rec.jolly} SS:{rec.super_star}")
 
     if args.dry_run:
         return 0

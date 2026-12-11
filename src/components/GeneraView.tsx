@@ -6,7 +6,6 @@ import {
   Download,
   Share2,
   ShieldCheck,
-  Sparkles,
   Star,
   Wand2,
 } from "lucide-react";
@@ -33,11 +32,6 @@ interface GeneraViewProps {
   onGenerate: () => void;
   onSavePlay: () => Promise<void>;
   savedFeedback: boolean;
-  vaultUnlocked: boolean;
-  aiNote: string | null;
-  aiLoading: boolean;
-  onAskAiNote: () => Promise<void>;
-  onOpenVaultTab: () => void;
   errorMessage: string | null;
 }
 
@@ -93,11 +87,6 @@ export function GeneraView({
   onGenerate,
   onSavePlay,
   savedFeedback,
-  vaultUnlocked,
-  aiNote,
-  aiLoading,
-  onAskAiNote,
-  onOpenVaultTab,
   errorMessage,
 }: GeneraViewProps) {
   const [copied, setCopied] = useState(false);
@@ -398,39 +387,6 @@ export function GeneraView({
                 </div>
               </article>
             ))}
-          </div>
-
-          {/* Optional Gemini AI Note */}
-          <div className="rounded-2xl border border-indigo-400/25 bg-indigo-950/30 p-3.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-200">
-                <Sparkles className="h-4 w-4 text-indigo-300" />
-                Analisi Statistica AI (Gemini)
-              </span>
-              {vaultUnlocked ? (
-                <button
-                  type="button"
-                  disabled={aiLoading}
-                  onClick={onAskAiNote}
-                  className="min-h-[36px] rounded-lg bg-indigo-500 px-3 py-1.5 text-xs font-bold text-white disabled:opacity-50"
-                >
-                  {aiLoading ? "Analisi..." : aiNote ? "Rigenera Nota" : "Chiedi a Gemini"}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={onOpenVaultTab}
-                  className="min-h-[36px] rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-semibold text-indigo-200 ring-1 ring-indigo-400/40"
-                >
-                  Sblocca Vault AI
-                </button>
-              )}
-            </div>
-            {aiNote && (
-              <p className="mt-2.5 text-xs leading-relaxed text-slate-200 whitespace-pre-line">
-                {aiNote}
-              </p>
-            )}
           </div>
         </section>
       )}

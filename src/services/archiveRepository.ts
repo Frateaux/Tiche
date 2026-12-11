@@ -103,6 +103,9 @@ export async function loadInitialArchive(
   };
 }
 
+export const GITHUB_AGENT_ACTIONS_URL =
+  "https://github.com/Frateaux/Tiche/actions/workflows/sync-draws.yml";
+
 const GITHUB_SNAPSHOT_URL =
   "https://raw.githubusercontent.com/Frateaux/Tiche/main/public/data/historical_draws.json";
 

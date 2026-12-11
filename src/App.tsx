@@ -2,24 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BookmarkCheck,
   Database,
-  KeyRound,
   RefreshCw,
   SlidersHorizontal,
-  Sparkles,
   Wand2,
 } from "lucide-react";
-import {
-  decryptApiKey,
-  encryptApiKey,
-  type EncryptedVaultPayload,
-} from "./crypto/apiKeyVault";
-import {
-  clearDeviceRememberedKey,
-  isAutoUnlockEnabled,
-  loadDeviceRememberedKey,
-  saveDeviceRememberedKey,
-  setAutoUnlockEnabled,
-} from "./crypto/deviceAutoUnlock";
 import { generateSestine } from "./engine/generator";
 import { buildHistoricalIndex } from "./engine/historicalIndex";
 import {
@@ -43,39 +29,29 @@ import {
   mergeDrawLists,
 } from "./services/archiveRepository";
 import {
+  deletePlayFromCloud,
   ensureOwnerAccess,
   initFirebaseClient,
   loadDrawsDeltaFromCloud,
   loadPlaysFromCloud,
   loadRulesFromCloud,
-  loadVaultFromCloud,
   saveDrawsToCloud,
   savePlayToCloud,
   saveRulesToCloud,
-  saveVaultToCloud,
-  deletePlayFromCloud,
-  deleteVaultFromCloud,
   signInOwnerWithGoogle,
   signOutOwner,
   subscribeAuthState,
 } from "./services/firebase";
 import {
-  generateAiStatisticalNote,
-  syncMissingDrawsWithGemini,
-} from "./services/geminiSyncService";
-import {
   clearFirebaseConfig,
   deleteLocalPlay,
-  deleteLocalVault,
   getLocalPlays,
   getLocalRulesConfig,
-  getLocalVault,
   getSavedFirebaseConfig,
   saveFirebaseConfig,
   saveLocalDrawsDelta,
   saveLocalPlay,
   saveLocalRulesConfig,
-  saveLocalVault,
   type FirebaseRuntimeConfig,
 } from "./services/localDb";
 import { GeneraView } from "./components/GeneraView";
@@ -104,15 +80,6 @@ export function App() {
 
   const [plays, setPlays] = useState<SavedPlayBatch[]>([]);
 
-  // Encrypted Vault & RAM-only key
-  const [vaultPayload, setVaultPayload] = useState<EncryptedVaultPayload | null>(null);
-  const [geminiKeyInRam, setGeminiKeyInRam] = useState<string | null>(null);
-  const [autoUnlockOnDevice, setAutoUnlockOnDevice] = useState<boolean>(() =>
-    isAutoUnlockEnabled()
-  );
-  const [aiNote, setAiNote] = useState<string | null>(null);
-  const [aiLoading, setAiLoading] = useState(false);
-
   // Sync status
   const [syncing, setSyncing] = useState(false);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
@@ -130,25 +97,21 @@ export function App() {
     [index.latestDraw?.dateIso]
   );
 
-  // Bootstrap local archive, rules, plays, vault, and Firebase client
+  // Bootstrap local archive, rules, plays, Firebase client, and silent background GitHub sync
   useEffect(() => {
     let active = true;
     let unsubAuth: (() => void) | null = null;
 
     (async () => {
-      const [savedRules, localPlays, localVault, savedFb, rememberedKey] = await Promise.all([
+      const [savedRules, localPlays, savedFb] = await Promise.all([
         getLocalRulesConfig(),
         getLocalPlays(),
-        getLocalVault(),
         getSavedFirebaseConfig(),
-        loadDeviceRememberedKey(),
       ]);
 
       if (!active) return;
       if (savedRules) setRulesConfig(savedRules);
       setPlays(localPlays);
-      if (localVault) setVaultPayload(localVault);
-      if (rememberedKey) setGeminiKeyInRam(rememberedKey);
 
       const fbCtx = initFirebaseClient(savedFb);
       setFirebaseConfigured(fbCtx.configured);
@@ -157,6 +120,20 @@ export function App() {
       if (!active) return;
       setDraws(initialArchive.draws);
       setLoadingArchive(false);
+
+      // Silent auto-sync from GitHub Autonomous Agent on app launch
+      const latestLocalIso = initialArchive.draws[0]?.dateIso ?? "2026-12-11";
+      if (!autoSyncedRef.current) {
+        autoSyncedRef.current = true;
+        void fetchRemoteGitHubArchiveDraws(latestLocalIso).then(async (remoteDraws) => {
+          if (!active || remoteDraws.length === 0) return;
+          await saveLocalDrawsDelta(remoteDraws);
+          setDraws((prev) => mergeDrawLists(prev, remoteDraws));
+          setSyncMessage(
+            `Aggiornamento automatico: acquisite ${remoteDraws.length} nuove estrazioni (fino al ${remoteDraws[0].dateDisplay}).`
+          );
+        });
+      }
 
       if (fbCtx.configured) {
         unsubAuth = subscribeAuthState(async (user) => {
@@ -175,9 +152,7 @@ export function App() {
             if (!active) return;
             setOwnerAuthorized(access.authorized);
             if (access.authorized) {
-              const latestLocalVault = localVault ?? (await getLocalVault());
-              const [cloudVault, cloudPlays, cloudRules, delta] = await Promise.all([
-                loadVaultFromCloud(user.uid),
+              const [cloudPlays, cloudRules, delta] = await Promise.all([
                 loadPlaysFromCloud(user.uid),
                 loadRulesFromCloud(user.uid),
                 initialArchive.snapshotLatestDateIso
@@ -186,21 +161,6 @@ export function App() {
               ]);
               if (!active) return;
 
-              // Sync bidirezionale del Vault cifrato
-              if (
-                cloudVault &&
-                (!latestLocalVault || cloudVault.updatedAt >= latestLocalVault.updatedAt)
-              ) {
-                setVaultPayload(cloudVault);
-                await saveLocalVault(cloudVault);
-              } else if (
-                latestLocalVault &&
-                (!cloudVault || latestLocalVault.updatedAt > cloudVault.updatedAt)
-              ) {
-                await saveVaultToCloud(user.uid, latestLocalVault);
-              }
-
-              // Sync bidirezionale delle giocate salvate
               const cloudIds = new Set(cloudPlays.map((p) => p.id));
               for (const localPlay of localPlays) {
                 if (!cloudIds.has(localPlay.id)) {
@@ -250,67 +210,35 @@ export function App() {
 
   const handleSyncDrawsNow = useCallback(async () => {
     if (syncing) return;
-    let latestIso = index.latestDraw?.dateIso ?? "2026-12-05";
+    const latestIso = index.latestDraw?.dateIso ?? "2026-12-11";
     setSyncing(true);
-    setSyncMessage("Controllo nuove estrazioni su archivio GitHub/Cloud...");
+    setSyncMessage("Sincronizzazione con l'Agente Autonomo in corso...");
     try {
-      const freeUpdates: DrawRecord[] = [];
-
+      const updates: DrawRecord[] = [];
       const remoteGitHubDraws = await fetchRemoteGitHubArchiveDraws(latestIso);
       if (remoteGitHubDraws.length > 0) {
-        freeUpdates.push(...remoteGitHubDraws);
+        updates.push(...remoteGitHubDraws);
       }
-
       if (ownerAuthorized) {
         const cloudDraws = await loadDrawsDeltaFromCloud(latestIso);
         if (cloudDraws.length > 0) {
-          freeUpdates.push(...cloudDraws);
+          updates.push(...cloudDraws);
         }
       }
 
-      const mergedFree = mergeDrawLists(freeUpdates);
-      if (mergedFree.length > 0) {
-        await saveLocalDrawsDelta(mergedFree);
+      const merged = mergeDrawLists(updates);
+      if (merged.length > 0) {
+        await saveLocalDrawsDelta(merged);
         if (ownerAuthorized) {
-          await saveDrawsToCloud(mergedFree);
+          await saveDrawsToCloud(merged);
         }
-        setDraws((prev) => mergeDrawLists(prev, mergedFree));
-        latestIso = mergedFree[0].dateIso;
-      }
-
-      const stillNeedsSync = checkIsSyncRecommended(latestIso);
-      if (stillNeedsSync && geminiKeyInRam) {
-        setSyncMessage("Ricerca ultimi concorsi ufficiali tramite Gemini Search Grounding...");
-        const { draws: foundDraws, groundingSources } = await syncMissingDrawsWithGemini(
-          latestIso,
-          geminiKeyInRam
-        );
-        if (foundDraws.length > 0) {
-          await saveLocalDrawsDelta(foundDraws);
-          if (ownerAuthorized) {
-            await saveDrawsToCloud(foundDraws);
-          }
-          setDraws((prev) => mergeDrawLists(prev, foundDraws));
-          setSyncMessage(
-            `Aggiunte ${foundDraws.length} nuove estrazioni!${
-              groundingSources.length > 0 ? ` Fonti verificate: ${groundingSources.length}.` : ""
-            }`
-          );
-          return;
-        }
-      }
-
-      if (mergedFree.length > 0) {
+        setDraws((prev) => mergeDrawLists(prev, merged));
         setSyncMessage(
-          `Archivio aggiornato gratuitamente con ${mergedFree.length} nuove estrazioni (fino al ${mergedFree[0].dateDisplay})!`
-        );
-      } else if (stillNeedsSync && !geminiKeyInRam) {
-        setSyncMessage(
-          `Nessuna nuova estrazione ancora sul feed gratuito. Puoi inserire manualmente l'estrazione nella scheda Archivio o sbloccare il Vault AI.`
+          `Archivio aggiornato con ${merged.length} nuove estrazioni (fino al ${merged[0].dateDisplay})!`
         );
       } else {
         setSyncMessage(
-          `Archivio già aggiornato all'ultimo concorso (${index.latestDraw?.dateDisplay ?? latestIso}).`
+          `Archivio già aggiornato all'ultimo concorso pubblicato (${index.latestDraw?.dateDisplay ?? latestIso}).`
         );
       }
     } catch (err) {
@@ -320,7 +248,7 @@ export function App() {
     } finally {
       setSyncing(false);
     }
-  }, [geminiKeyInRam, syncing, index.latestDraw, ownerAuthorized]);
+  }, [syncing, index.latestDraw, ownerAuthorized]);
 
   const handleAddManualDraw = async (draw: DrawRecord) => {
     await saveLocalDrawsDelta([draw]);
@@ -329,14 +257,6 @@ export function App() {
     }
     setDraws((prev) => mergeDrawLists(prev, [draw]));
   };
-
-  // Automatic check once per session when vault is unlocked and a newer draw is expected
-  useEffect(() => {
-    if (geminiKeyInRam && syncRecommended && !autoSyncedRef.current && !loadingArchive) {
-      autoSyncedRef.current = true;
-      void handleSyncDrawsNow();
-    }
-  }, [geminiKeyInRam, syncRecommended, loadingArchive, handleSyncDrawsNow]);
 
   const persistRules = async (next: RulesConfig) => {
     setRulesConfig(next);
@@ -365,7 +285,6 @@ export function App() {
   const handleGenerate = () => {
     setGenerationError(null);
     setSavedFeedback(false);
-    setAiNote(null);
     try {
       const res = generateSestine(index, {
         count,
@@ -410,79 +329,6 @@ export function App() {
     setPlays((prev) => prev.filter((p) => p.id !== id));
   };
 
-  const handleSaveVaultKey = async (
-    apiKey: string,
-    pin: string,
-    rememberOnDevice: boolean
-  ) => {
-    const payload = await encryptApiKey(apiKey, pin);
-    await saveLocalVault(payload);
-    if (ownerAuthorized && userUid) {
-      await saveVaultToCloud(userUid, payload);
-    }
-    setVaultPayload(payload);
-    const cleanKey = apiKey.trim();
-    setGeminiKeyInRam(cleanKey);
-    if (rememberOnDevice) {
-      await saveDeviceRememberedKey(cleanKey);
-    } else {
-      await clearDeviceRememberedKey();
-    }
-  };
-
-  const handleUnlockVault = async (pin: string, rememberOnDevice: boolean) => {
-    if (!vaultPayload) throw new Error("Nessun Vault configurato.");
-    const plain = await decryptApiKey(vaultPayload, pin);
-    setGeminiKeyInRam(plain);
-    if (rememberOnDevice) {
-      await saveDeviceRememberedKey(plain);
-    } else {
-      await clearDeviceRememberedKey();
-    }
-  };
-
-  const handleLockVault = () => {
-    setGeminiKeyInRam(null);
-    void clearDeviceRememberedKey();
-  };
-
-  const handleDeleteVault = async () => {
-    await deleteLocalVault();
-    await clearDeviceRememberedKey();
-    if (ownerAuthorized && userUid) {
-      await deleteVaultFromCloud(userUid);
-    }
-    setVaultPayload(null);
-    setGeminiKeyInRam(null);
-  };
-
-  const handleToggleAutoUnlock = async (enabled: boolean) => {
-    setAutoUnlockEnabled(enabled);
-    setAutoUnlockOnDevice(enabled);
-    if (enabled && geminiKeyInRam) {
-      await saveDeviceRememberedKey(geminiKeyInRam);
-    } else if (!enabled) {
-      await clearDeviceRememberedKey();
-    }
-  };
-
-  const handleAskAiNote = async () => {
-    if (!generationResult || !geminiKeyInRam) return;
-    setAiLoading(true);
-    try {
-      const note = await generateAiStatisticalNote(
-        generationResult.lines,
-        index,
-        geminiKeyInRam
-      );
-      setAiNote(note);
-    } catch (err) {
-      setAiNote(err instanceof Error ? err.message : "Impossibile ottenere nota AI.");
-    } finally {
-      setAiLoading(false);
-    }
-  };
-
   const handleSaveFirebaseConfig = async (cfg: FirebaseRuntimeConfig) => {
     await saveFirebaseConfig(cfg);
     const ctx = initFirebaseClient(cfg);
@@ -522,39 +368,20 @@ export function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={handleSyncDrawsNow}
-              disabled={syncing}
-              title="Aggiorna estrazioni archivio"
-              className={`min-h-[36px] inline-flex items-center gap-1 rounded-full px-2.5 text-[11px] font-bold ${
-                syncRecommended
-                  ? "bg-amber-400 text-slate-950"
-                  : "bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30"
-              }`}
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`} />
-              <span className="hidden sm:inline">{syncing ? "Sync..." : "Aggiorna"}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveTab("regole")}
-              className={`min-h-[36px] inline-flex items-center gap-1 rounded-full px-2.5 text-[11px] font-bold ring-1 ${
-                geminiKeyInRam
-                  ? "bg-indigo-500/20 text-indigo-200 ring-indigo-400/40"
-                  : "bg-slate-800 text-slate-300 ring-white/10"
-              }`}
-            >
-              {geminiKeyInRam ? (
-                <Sparkles className="h-3.5 w-3.5 text-indigo-300" />
-              ) : (
-                <KeyRound className="h-3.5 w-3.5 text-amber-300" />
-              )}
-              <span>{geminiKeyInRam ? "AI Attiva" : "Vault"}</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={handleSyncDrawsNow}
+            disabled={syncing}
+            title="Aggiorna estrazioni archivio"
+            className={`min-h-[36px] inline-flex items-center gap-1.5 rounded-full px-3 text-[11px] font-bold ${
+              syncRecommended
+                ? "bg-amber-400 text-slate-950"
+                : "bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30"
+            }`}
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`} />
+            <span>{syncing ? "Sync..." : "Aggiorna"}</span>
+          </button>
         </div>
       </header>
 
@@ -588,11 +415,6 @@ export function App() {
             onGenerate={handleGenerate}
             onSavePlay={handleSavePlay}
             savedFeedback={savedFeedback}
-            vaultUnlocked={Boolean(geminiKeyInRam)}
-            aiNote={aiNote}
-            aiLoading={aiLoading}
-            onAskAiNote={handleAskAiNote}
-            onOpenVaultTab={() => setActiveTab("regole")}
             errorMessage={generationError}
           />
         )}
@@ -611,10 +433,8 @@ export function App() {
             syncRecommended={syncRecommended}
             syncing={syncing}
             syncMessage={syncMessage}
-            vaultUnlocked={Boolean(geminiKeyInRam)}
             onSyncNow={handleSyncDrawsNow}
             onAddManualDraw={handleAddManualDraw}
-            onOpenVaultTab={() => setActiveTab("regole")}
           />
         )}
 
@@ -625,14 +445,11 @@ export function App() {
             onSelectProfile={handleSelectProfile}
             onToggleRule={handleToggleRule}
             onResetDefaultRules={() => handleSelectProfile("ultra_rigorous")}
-            vaultPayload={vaultPayload}
-            vaultUnlocked={Boolean(geminiKeyInRam)}
-            autoUnlockOnDevice={autoUnlockOnDevice}
-            onToggleAutoUnlock={handleToggleAutoUnlock}
-            onSaveVaultKey={handleSaveVaultKey}
-            onUnlockVault={handleUnlockVault}
-            onLockVault={handleLockVault}
-            onDeleteVault={handleDeleteVault}
+            latestDrawDisplay={index.latestDraw?.dateDisplay ?? null}
+            totalDrawsCount={index.totalDraws}
+            syncing={syncing}
+            syncMessage={syncMessage}
+            onSyncNow={handleSyncDrawsNow}
             firebaseConfigured={firebaseConfigured}
             userEmail={userEmail}
             ownerAuthorized={ownerAuthorized}
@@ -657,7 +474,7 @@ export function App() {
               { id: "genera", label: "Genera", icon: Wand2 },
               { id: "giocate", label: "Giocate", icon: BookmarkCheck },
               { id: "archivio", label: "Archivio", icon: Database },
-              { id: "regole", label: "Regole & AI", icon: SlidersHorizontal },
+              { id: "regole", label: "Regole", icon: SlidersHorizontal },
             ] as const
           ).map((item) => {
             const Icon = item.icon;

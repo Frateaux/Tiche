@@ -9,10 +9,8 @@ interface StatsArchiveViewProps {
   syncRecommended: boolean;
   syncing: boolean;
   syncMessage: string | null;
-  vaultUnlocked: boolean;
   onSyncNow: () => Promise<void>;
   onAddManualDraw: (draw: DrawRecord) => Promise<void>;
-  onOpenVaultTab: () => void;
 }
 
 const DECINA_LABELS = [
@@ -32,10 +30,8 @@ export function StatsArchiveView({
   syncRecommended,
   syncing,
   syncMessage,
-  vaultUnlocked,
   onSyncNow,
   onAddManualDraw,
-  onOpenVaultTab,
 }: StatsArchiveViewProps) {
   const [queryText, setQueryText] = useState("");
   const [limit, setLimit] = useState(20);
@@ -159,15 +155,6 @@ export function StatsArchiveView({
               <PlusCircle className="h-4 w-4 text-emerald-400" />
               {showManualForm ? "Chiudi" : "Inserisci Estrazione"}
             </button>
-            {!vaultUnlocked && (
-              <button
-                type="button"
-                onClick={onOpenVaultTab}
-                className="min-h-[44px] rounded-xl bg-slate-800 px-3 py-2 text-xs font-semibold text-amber-200 ring-1 ring-amber-400/40"
-              >
-                Configura Vault AI
-              </button>
-            )}
           </div>
         </div>
         {syncMessage && (

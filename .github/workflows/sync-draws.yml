@@ -1,10 +1,11 @@
-name: Aggiorna Estrazioni SuperEnalotto & Deploy PWA
+name: Agente Autonomo Estrazioni SuperEnalotto
 
 on:
   schedule:
-    # Martedì, Giovedì, Venerdì, Sabato dopo le 20:30 CET/CEST (+ recupero mattina successiva)
-    - cron: "45 19,20,21 * * 2,4,5,6"
-    - cron: "30 7 * * 3,5,6,0"
+    # Martedì, Giovedì, Venerdì, Sabato post-estrazione (UTC 19:30, 20:15, 21:15) + recupero quotidiano mattina
+    - cron: "30 19 * * 2,4,5,6"
+    - cron: "15 20,21 * * 2,4,5,6"
+    - cron: "30 7 * * *"
   workflow_dispatch:
 
 permissions:
@@ -26,21 +27,22 @@ jobs:
         if: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON != '' }}
         run: pip install firebase-admin
 
-      - name: Sync draws from official GNTN/Sisal feed
+      - name: Agente Tiche — aggiorna estrazioni da fonti pubbliche
         env:
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
         run: python scripts/sync_draws.py
 
-      - name: Commit updated archive if changed
+      - name: Commit e push archivio aggiornato
         run: |
-          git config user.name "tiche-sync-bot"
-          git config user.email "tiche-sync-bot@users.noreply.github.com"
+          git config user.name "tiche-agent-bot"
+          git config user.email "tiche-agent-bot@users.noreply.github.com"
           if ! git diff --quiet archivio_superenalotto_completo.csv public/data/historical_draws.json; then
             git add archivio_superenalotto_completo.csv public/data/historical_draws.json
-            git commit -m "chore(archive): aggiorna estrazioni SuperEnalotto"
+            git commit -m "chore(agent): aggiorna estrazioni SuperEnalotto"
+            git pull --rebase
             git push
           else
-            echo "Nessuna nuova estrazione da committare."
+            echo "Nessuna nuova estrazione da pubblicare."
           fi
 
       - name: Setup Node.js
