@@ -1,5 +1,10 @@
 import { useMemo, useState } from "react";
-import { PlusCircle, RefreshCw, Search, TrendingDown, TrendingUp } from "lucide-react";
+import { PlusCircle, RefreshCw, Search, TrendingDown, TrendingUp, X } from "lucide-react";
+import {
+  parseNumbersQuery,
+  searchDrawsByNumbers,
+  type ArchiveMatchMode,
+} from "../engine/archiveSearch";
 import type { HistoricalIndex } from "../engine/historicalIndex";
 import type { DrawRecord } from "../engine/types";
 import { NumberBall } from "./NumberBall";
@@ -34,6 +39,10 @@ export function StatsArchiveView({
   onAddManualDraw,
 }: StatsArchiveViewProps) {
   const [queryText, setQueryText] = useState("");
+  const [matchMode, setMatchMode] = useState<ArchiveMatchMode>("all");
+  const [minMatches, setMinMatches] = useState(2);
+  const [includeBonus, setIncludeBonus] = useState(false);
+  const [yearFilter, setYearFilter] = useState("all");
   const [limit, setLimit] = useState(20);
   const [showManualForm, setShowManualForm] = useState(false);
   const [manualDate, setManualDate] = useState(() => new Date().toISOString().slice(0, 10));
@@ -100,21 +109,29 @@ export function StatsArchiveView({
     setManualSuccess(`Estrazione del ${d}/${m}/${y} salvata nell'archivio.`);
   };
 
-  const filteredDraws = useMemo(() => {
-    const q = queryText.trim();
-    if (!q) return index.draws.slice(0, limit);
-    const numQ = Number(q);
-    const isNum = Number.isInteger(numQ) && numQ >= 1 && numQ <= 90;
-    return index.draws
-      .filter((d) => {
-        if (d.dateDisplay.includes(q) || d.dateIso.includes(q)) return true;
-        if (isNum && (d.numbers.includes(numQ) || d.jolly === numQ || d.superStar === numQ)) {
-          return true;
-        }
-        return false;
-      })
-      .slice(0, 40);
-  }, [index.draws, queryText, limit]);
+  const availableYears = useMemo(() => {
+    const years = new Set<string>();
+    for (const d of index.draws) {
+      years.add(d.dateIso.slice(0, 4));
+    }
+    return Array.from(years).sort((a, b) => b.localeCompare(a));
+  }, [index.draws]);
+
+  const parsedQuery = useMemo(() => parseNumbersQuery(queryText), [queryText]);
+
+  const searchResult = useMemo(
+    () =>
+      searchDrawsByNumbers(index.draws, {
+        numbers: parsedQuery.numbers,
+        matchMode,
+        minMatches,
+        includeJollyAndSuperStar: includeBonus,
+        yearFilter,
+      }),
+    [index.draws, parsedQuery.numbers, matchMode, minMatches, includeBonus, yearFilter]
+  );
+
+  const visibleHits = useMemo(() => searchResult.matches.slice(0, limit), [searchResult.matches, limit]);
 
   const maxDecCount = Math.max(1, ...index.decinaDistribution);
 
@@ -290,47 +307,220 @@ export function StatsArchiveView({
 
       {/* Search & Recent Draws List */}
       <section className="rounded-2xl border border-white/10 bg-slate-900/75 p-3.5 space-y-3">
-        <div className="relative">
-          <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={queryText}
-            onChange={(e) => setQueryText(e.target.value)}
-            placeholder="Cerca per numero (es. 23) o data (es. 12/2026)..."
-            className="w-full min-h-[44px] rounded-xl bg-slate-950/80 pl-9 pr-3 text-sm text-slate-100 placeholder:text-slate-500 ring-1 ring-white/10 focus:outline-none focus:ring-emerald-400"
-          />
+        <div className="flex flex-col sm:flex-row gap-2">
+          <div className="relative flex-1">
+            <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              inputMode="text"
+              value={queryText}
+              onChange={(e) => {
+                setQueryText(e.target.value);
+                setLimit(20);
+              }}
+              placeholder="Cerca 1–6 numeri (es. 23 oppure 3 37 67)..."
+              className="w-full min-h-[44px] rounded-xl bg-slate-950/80 pl-9 pr-9 text-sm text-slate-100 placeholder:text-slate-500 ring-1 ring-white/10 focus:outline-none focus:ring-emerald-400"
+            />
+            {queryText && (
+              <button
+                type="button"
+                onClick={() => {
+                  setQueryText("");
+                  setLimit(20);
+                }}
+                aria-label="Pulisci ricerca"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-lg p-1 text-slate-400 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+
+          <select
+            aria-label="Filtra per anno"
+            value={yearFilter}
+            onChange={(e) => {
+              setYearFilter(e.target.value);
+              setLimit(20);
+            }}
+            className="min-h-[44px] rounded-xl bg-slate-950/80 px-3 text-xs font-bold text-slate-200 ring-1 ring-white/10 focus:outline-none focus:ring-emerald-400"
+          >
+            <option value="all">Tutti gli anni</option>
+            {availableYears.map((yr) => (
+              <option key={yr} value={yr}>
+                Anno {yr}
+              </option>
+            ))}
+          </select>
         </div>
+
+        {/* Parsed Numbers Preview + Combination Controls */}
+        {(parsedQuery.numbers.length > 0 || parsedQuery.invalidTokens.length > 0) && (
+          <div className="space-y-2.5 rounded-xl bg-slate-950/55 p-3 ring-1 ring-white/5">
+            {parsedQuery.numbers.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-semibold text-slate-400 mr-1">
+                  Numeri cercati:
+                </span>
+                {parsedQuery.numbers.map((n) => (
+                  <NumberBall key={n} value={n} size="sm" variant="matched" />
+                ))}
+              </div>
+            )}
+
+            {parsedQuery.invalidTokens.length > 0 && (
+              <p className="text-[11px] text-amber-300">
+                Valori ignorati (inserisci solo numeri 1–90): {parsedQuery.invalidTokens.join(", ")}
+              </p>
+            )}
+            {parsedQuery.truncated && (
+              <p className="text-[11px] text-amber-300">
+                Puoi cercare al massimo 6 numeri per combinazione.
+              </p>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2">
+              {parsedQuery.numbers.length >= 2 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setMatchMode("all")}
+                    className={`min-h-[34px] rounded-lg px-2.5 text-[11px] font-bold transition ${
+                      matchMode === "all"
+                        ? "bg-emerald-500 text-slate-950"
+                        : "bg-slate-800 text-slate-300 ring-1 ring-white/10"
+                    }`}
+                  >
+                    Tutti insieme ({parsedQuery.numbers.length}/{parsedQuery.numbers.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMatchMode("atLeast");
+                      if (minMatches > parsedQuery.numbers.length) {
+                        setMinMatches(Math.min(2, parsedQuery.numbers.length));
+                      }
+                    }}
+                    className={`min-h-[34px] rounded-lg px-2.5 text-[11px] font-bold transition ${
+                      matchMode === "atLeast"
+                        ? "bg-emerald-500 text-slate-950"
+                        : "bg-slate-800 text-slate-300 ring-1 ring-white/10"
+                    }`}
+                  >
+                    Almeno {Math.min(minMatches, parsedQuery.numbers.length)} trovati
+                  </button>
+                  {matchMode === "atLeast" && parsedQuery.numbers.length >= 3 && (
+                    <div className="flex items-center gap-1">
+                      {[2, 3, 4, 5]
+                        .filter((k) => k <= parsedQuery.numbers.length)
+                        .map((k) => (
+                          <button
+                            key={k}
+                            type="button"
+                            onClick={() => setMinMatches(k)}
+                            className={`h-8 w-8 rounded-lg text-[11px] font-extrabold ${
+                              minMatches === k
+                                ? "bg-amber-400 text-slate-950"
+                                : "bg-slate-800 text-slate-300 ring-1 ring-white/10"
+                            }`}
+                          >
+                            {k}
+                          </button>
+                        ))}
+                    </div>
+                  )}
+                </>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setIncludeBonus((v) => !v)}
+                className={`min-h-[34px] rounded-lg px-2.5 text-[11px] font-bold ring-1 transition ${
+                  includeBonus
+                    ? "bg-amber-400/20 text-amber-200 ring-amber-400/50"
+                    : "bg-slate-800 text-slate-300 ring-white/10"
+                }`}
+              >
+                {includeBonus ? "Inclusi Jolly & SuperStar" : "Solo 6 estratti"}
+              </button>
+            </div>
+
+            {parsedQuery.numbers.length > 0 && (
+              <p className="text-xs text-slate-300">
+                {searchResult.totalFound === 0 ? (
+                  <span>
+                    Nessuna estrazione trovata per questa ricerca
+                    {searchResult.bestMatchCount > 0
+                      ? ` (massimo storico raggiunto: ${searchResult.bestMatchCount}/${parsedQuery.numbers.length})`
+                      : ""}.
+                  </span>
+                ) : (
+                  <span>
+                    Trovate <strong className="text-emerald-300">{searchResult.totalFound}</strong>{" "}
+                    {searchResult.totalFound === 1 ? "estrazione" : "estrazioni"}
+                    {parsedQuery.numbers.length >= 2 &&
+                      ` • Miglior riscontro: ${searchResult.bestMatchCount}/${parsedQuery.numbers.length}`}
+                  </span>
+                )}
+              </p>
+            )}
+          </div>
+        )}
 
         <div className="space-y-2">
-          {filteredDraws.map((d) => (
-            <div
-              key={d.dateIso}
-              className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-xl bg-slate-950/65 p-2.5"
-            >
-              <div className="flex items-center gap-2 text-xs text-slate-300 font-semibold">
-                <span>{d.dateDisplay}</span>
-                {d.concorso && <span className="text-slate-500">#{d.concorso}</span>}
+          {visibleHits.map((hit) => {
+            const d = hit.draw;
+            const matchedSet = new Set(hit.matchedMain);
+            return (
+              <div
+                key={d.dateIso}
+                className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-xl bg-slate-950/65 p-2.5"
+              >
+                <div className="flex items-center gap-2 text-xs text-slate-300 font-semibold">
+                  <span>{d.dateDisplay}</span>
+                  {d.concorso && <span className="text-slate-500">#{d.concorso}</span>}
+                  {parsedQuery.numbers.length >= 2 && hit.totalMatched > 0 && (
+                    <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-extrabold text-emerald-300 ring-1 ring-emerald-500/40">
+                      {hit.totalMatched}/{parsedQuery.numbers.length}
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {d.numbers.map((n) => (
+                    <NumberBall
+                      key={n}
+                      value={n}
+                      size="sm"
+                      variant={matchedSet.has(n) ? "matched" : "default"}
+                    />
+                  ))}
+                  {d.jolly !== null && (
+                    <NumberBall
+                      value={d.jolly}
+                      size="sm"
+                      variant={hit.matchedJolly ? "matched" : "jolly"}
+                    />
+                  )}
+                  {d.superStar !== null && (
+                    <NumberBall
+                      value={d.superStar}
+                      size="sm"
+                      variant={hit.matchedSuperStar ? "matched" : "superstar"}
+                    />
+                  )}
+                </div>
               </div>
-              <div className="flex flex-wrap items-center gap-1.5">
-                {d.numbers.map((n) => (
-                  <NumberBall key={n} value={n} size="sm" />
-                ))}
-                {d.jolly !== null && <NumberBall value={d.jolly} size="sm" variant="jolly" />}
-                {d.superStar !== null && (
-                  <NumberBall value={d.superStar} size="sm" variant="superstar" />
-                )}
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
 
-        {!queryText && limit < index.draws.length && (
+        {limit < searchResult.totalFound && (
           <button
             type="button"
             onClick={() => setLimit((prev) => prev + 30)}
             className="w-full min-h-[42px] rounded-xl bg-slate-800 text-xs font-bold text-slate-200 ring-1 ring-white/10"
           >
-            Mostra altre estrazioni ({index.draws.length - limit} rimanenti)
+            Mostra altre estrazioni ({searchResult.totalFound - limit} rimanenti)
           </button>
         )}
       </section>
