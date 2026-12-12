@@ -35,6 +35,8 @@ interface RulesAndVaultViewProps {
   firebaseConfigured: boolean;
   userEmail: string | null;
   ownerAuthorized: boolean;
+  cloudSyncStatus: "offline" | "connecting" | "synced" | "error";
+  cloudError: string | null;
   onSignInGoogle: () => Promise<void>;
   onSignOut: () => Promise<void>;
   onSaveFirebaseConfig: (cfg: FirebaseRuntimeConfig) => Promise<void>;
@@ -62,6 +64,8 @@ export function RulesAndVaultView({
   firebaseConfigured,
   userEmail,
   ownerAuthorized,
+  cloudSyncStatus,
+  cloudError,
   onSignInGoogle,
   onSignOut,
   onSaveFirebaseConfig,
@@ -165,17 +169,32 @@ export function RulesAndVaultView({
           <div className="flex items-center gap-2">
             <Cloud className="h-5 w-5 text-sky-400" />
             <div>
-              <h2 className="text-sm font-bold text-white">Sincronizzazione Cloud Firebase</h2>
+              <h2 className="text-sm font-bold text-white">Sincronizzazione Cloud Firebase (PC ↔ Smartphone)</h2>
               <p className="text-[11px] text-slate-400">
                 {firebaseConfigured
                   ? userEmail
-                    ? `Connesso come ${userEmail} (${ownerAuthorized ? "Proprietario autorizzato" : "Non autorizzato"})`
-                    : "Progetto Firebase collegato • Accedi con Google per sincronizzare giocate e regole"
+                    ? cloudSyncStatus === "synced"
+                      ? `Sincronizzazione real-time attiva come ${userEmail}`
+                      : cloudSyncStatus === "connecting"
+                        ? `Connessione in corso come ${userEmail}...`
+                        : `Connesso come ${userEmail} (${ownerAuthorized ? "Autorizzato" : "Non autorizzato"})`
+                    : "Accedi con lo stesso account Google su PC e Smartphone per sincronizzare giocate e regole in tempo reale"
                   : "Modalità PWA Locale (IndexedDB attiva) • Firebase opzionale"}
               </p>
             </div>
           </div>
+          {cloudSyncStatus === "synced" && (
+            <span className="rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-[11px] font-bold text-emerald-300 ring-1 ring-emerald-400/40 shrink-0">
+              Live
+            </span>
+          )}
         </div>
+
+        {cloudError && (
+          <p className="rounded-xl bg-rose-500/15 border border-rose-500/35 px-3 py-2 text-xs text-rose-200">
+            {cloudError}
+          </p>
+        )}
 
         <div className="flex flex-wrap gap-2">
           {firebaseConfigured && !userEmail && (

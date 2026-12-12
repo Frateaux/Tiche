@@ -17,6 +17,7 @@ import {
   getDoc,
   getDocs,
   getFirestore,
+  onSnapshot,
   orderBy,
   query,
   setDoc,
@@ -72,6 +73,21 @@ export function getEnvFirebaseConfig(): FirebaseRuntimeConfig | null {
   };
 }
 
+export function formatFirebaseAuthError(err: unknown): string {
+  const code = (err as { code?: string })?.code ?? "";
+  const msg = err instanceof Error ? err.message : String(err);
+  if (code === "auth/unauthorized-domain" || msg.includes("unauthorized-domain")) {
+    return "Dominio non autorizzato per il Login Google: apri l'app da https://tiche-1dff3.web.app oppure aggiungi questo dominio in Firebase Console -> Authentication -> Impostazioni -> Domini autorizzati.";
+  }
+  if (code === "auth/popup-closed-by-user") {
+    return "Finestra di accesso Google chiusa prima del completamento.";
+  }
+  if (code === "permission-denied" || msg.toLowerCase().includes("permission")) {
+    return "Permesso negato su Cloud Firestore: verifica di aver effettuato l'accesso con il tuo account Google proprietario.";
+  }
+  return msg;
+}
+
 export function initFirebaseClient(runtimeConfig?: FirebaseRuntimeConfig | null): FirebaseContextState {
   const cfg = runtimeConfig ?? getEnvFirebaseConfig();
   if (!cfg || !cfg.apiKey || !cfg.projectId || !cfg.appId || !cfg.authDomain) {
@@ -79,9 +95,14 @@ export function initFirebaseClient(runtimeConfig?: FirebaseRuntimeConfig | null)
     return cachedContext;
   }
 
+  const resolvedAuthDomain =
+    typeof window !== "undefined" && window.location.hostname === "tiche-1dff3.web.app"
+      ? "tiche-1dff3.web.app"
+      : cfg.authDomain;
+
   const app = getApps().length > 0 ? getApp() : initializeApp({
     apiKey: cfg.apiKey,
-    authDomain: cfg.authDomain,
+    authDomain: resolvedAuthDomain,
     projectId: cfg.projectId,
     storageBucket: cfg.storageBucket,
     messagingSenderId: cfg.messagingSenderId,
@@ -303,4 +324,79 @@ export async function saveRulesToCloud(uid: string, config: RulesConfig): Promis
     rules: config,
     updatedAt: new Date().toISOString(),
   });
+}
+
+export function subscribePlaysFromCloud(
+  uid: string,
+  onData: (plays: SavedPlayBatch[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  if (!cachedContext.db) return () => undefined;
+  const colRef = collection(cachedContext.db, "users", uid, "plays");
+  const q = query(colRef, orderBy("createdAt", "desc"));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: SavedPlayBatch[] = [];
+      snap.forEach((docSnap) => {
+        list.push(docSnap.data() as SavedPlayBatch);
+      });
+      onData(list);
+    },
+    (err) => onError?.(err)
+  );
+}
+
+export function subscribeRulesFromCloud(
+  uid: string,
+  onData: (config: RulesConfig | null) => void,
+  onError?: (err: Error) => void
+): () => void {
+  if (!cachedContext.db) return () => undefined;
+  const ref = doc(cachedContext.db, "users", uid, "settings", "rules");
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (!snap.exists()) {
+        onData(null);
+        return;
+      }
+      const data = snap.data() as { rules?: RulesConfig };
+      onData(data.rules ?? null);
+    },
+    (err) => onError?.(err)
+  );
+}
+
+export function subscribeDrawsDeltaFromCloud(
+  afterDateIso: string,
+  onData: (draws: DrawRecord[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  if (!cachedContext.db) return () => undefined;
+  const drawsRef = collection(cachedContext.db, "draws");
+  const q = query(drawsRef, where("dateIso", ">", afterDateIso), orderBy("dateIso", "desc"));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const results: DrawRecord[] = [];
+      snap.forEach((docSnap) => {
+        const d = docSnap.data() as DrawRecord;
+        if (d && Array.isArray(d.numbers) && d.numbers.length === 6) {
+          results.push({
+            dateIso: d.dateIso,
+            dateDisplay: d.dateDisplay,
+            concorso: d.concorso ?? null,
+            numbers: d.numbers,
+            jolly: d.jolly ?? null,
+            superStar: d.superStar ?? null,
+            source: d.source ?? "firestore",
+            sourceUrl: d.sourceUrl,
+          });
+        }
+      });
+      onData(results);
+    },
+    (err) => onError?.(err)
+  );
 }

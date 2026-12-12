@@ -148,6 +148,27 @@ export async function deleteLocalPlay(id: string): Promise<void> {
   });
 }
 
+export async function replaceLocalPlays(plays: SavedPlayBatch[]): Promise<void> {
+  if (!hasIndexedDb()) {
+    memPlays.clear();
+    for (const p of plays) {
+      memPlays.set(p.id, p);
+    }
+    return;
+  }
+  const db = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORES.PLAYS, "readwrite");
+    const store = tx.objectStore(STORES.PLAYS);
+    store.clear();
+    for (const p of plays) {
+      store.put(p);
+    }
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
 const LS_VAULT_KEY = "tiche_encrypted_vault_v1";
 const LS_RULES_KEY = "tiche_rules_config_v1";
 

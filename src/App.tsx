@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BookmarkCheck,
+  Cloud,
+  CloudOff,
   Database,
   RefreshCw,
   SlidersHorizontal,
@@ -31,16 +33,19 @@ import {
 import {
   deletePlayFromCloud,
   ensureOwnerAccess,
+  formatFirebaseAuthError,
   initFirebaseClient,
   loadDrawsDeltaFromCloud,
   loadPlaysFromCloud,
-  loadRulesFromCloud,
   saveDrawsToCloud,
   savePlayToCloud,
   saveRulesToCloud,
   signInOwnerWithGoogle,
   signOutOwner,
   subscribeAuthState,
+  subscribeDrawsDeltaFromCloud,
+  subscribePlaysFromCloud,
+  subscribeRulesFromCloud,
 } from "./services/firebase";
 import {
   clearFirebaseConfig,
@@ -48,6 +53,7 @@ import {
   getLocalPlays,
   getLocalRulesConfig,
   getSavedFirebaseConfig,
+  replaceLocalPlays,
   saveFirebaseConfig,
   saveLocalDrawsDelta,
   saveLocalPlay,
@@ -84,12 +90,18 @@ export function App() {
   const [syncing, setSyncing] = useState(false);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
   const autoSyncedRef = useRef(false);
+  const lastRemoteCheckRef = useRef(0);
+  const latestDrawIsoRef = useRef("2026-12-11");
 
-  // Firebase Auth & Cloud status
+  // Firebase Auth & Cloud real-time status
   const [firebaseConfigured, setFirebaseConfigured] = useState(false);
   const [userUid, setUserUid] = useState<string | null>(null);
   const [userEmail, setUserEmail] = useState<string | null>(null);
   const [ownerAuthorized, setOwnerAuthorized] = useState(false);
+  const [cloudSyncStatus, setCloudSyncStatus] = useState<
+    "offline" | "connecting" | "synced" | "error"
+  >("offline");
+  const [cloudError, setCloudError] = useState<string | null>(null);
 
   const index = useMemo(() => buildHistoricalIndex(draws), [draws]);
   const syncRecommended = useMemo(
@@ -97,10 +109,37 @@ export function App() {
     [index.latestDraw?.dateIso]
   );
 
-  // Bootstrap local archive, rules, plays, Firebase client, and silent background GitHub sync
+  useEffect(() => {
+    if (index.latestDraw?.dateIso) {
+      latestDrawIsoRef.current = index.latestDraw.dateIso;
+    }
+  }, [index.latestDraw?.dateIso]);
+
+  const syncRemoteDrawsQuietly = useCallback(async (afterDateIso: string, showIfUpdated: boolean) => {
+    const now = Date.now();
+    if (now - lastRemoteCheckRef.current < 30_000) return;
+    lastRemoteCheckRef.current = now;
+    const remoteDraws = await fetchRemoteGitHubArchiveDraws(afterDateIso);
+    if (remoteDraws.length === 0) return;
+    await saveLocalDrawsDelta(remoteDraws);
+    setDraws((prev) => mergeDrawLists(prev, remoteDraws));
+    if (showIfUpdated) {
+      setSyncMessage(
+        `Aggiornamento automatico: acquisite ${remoteDraws.length} nuove estrazioni (fino al ${remoteDraws[0].dateDisplay}).`
+      );
+    }
+  }, []);
+
+  // Bootstrap local archive, rules, plays, Firebase client, and real-time Firestore listeners
   useEffect(() => {
     let active = true;
     let unsubAuth: (() => void) | null = null;
+    let cloudUnsubs: Array<() => void> = [];
+
+    const cleanupCloudListeners = () => {
+      for (const fn of cloudUnsubs) fn();
+      cloudUnsubs = [];
+    };
 
     (async () => {
       const [savedRules, localPlays, savedFb] = await Promise.all([
@@ -121,82 +160,123 @@ export function App() {
       setDraws(initialArchive.draws);
       setLoadingArchive(false);
 
-      // Silent auto-sync from GitHub Autonomous Agent on app launch
       const latestLocalIso = initialArchive.draws[0]?.dateIso ?? "2026-12-11";
+      latestDrawIsoRef.current = latestLocalIso;
       if (!autoSyncedRef.current) {
         autoSyncedRef.current = true;
-        void fetchRemoteGitHubArchiveDraws(latestLocalIso).then(async (remoteDraws) => {
-          if (!active || remoteDraws.length === 0) return;
-          await saveLocalDrawsDelta(remoteDraws);
-          setDraws((prev) => mergeDrawLists(prev, remoteDraws));
-          setSyncMessage(
-            `Aggiornamento automatico: acquisite ${remoteDraws.length} nuove estrazioni (fino al ${remoteDraws[0].dateDisplay}).`
-          );
-        });
+        void syncRemoteDrawsQuietly(latestLocalIso, true);
       }
 
       if (fbCtx.configured) {
         unsubAuth = subscribeAuthState(async (user) => {
+          cleanupCloudListeners();
           if (!active) return;
+
           if (!user) {
             setUserUid(null);
             setUserEmail(null);
             setOwnerAuthorized(false);
+            setCloudSyncStatus("offline");
+            setCloudError(null);
             return;
           }
 
           setUserUid(user.uid);
           setUserEmail(user.email ?? null);
+          setCloudSyncStatus("connecting");
+          setCloudError(null);
+
           try {
             const access = await ensureOwnerAccess(user);
             if (!active) return;
             setOwnerAuthorized(access.authorized);
-            if (access.authorized) {
-              const [cloudPlays, cloudRules, delta] = await Promise.all([
-                loadPlaysFromCloud(user.uid),
-                loadRulesFromCloud(user.uid),
-                initialArchive.snapshotLatestDateIso
-                  ? loadDrawsDeltaFromCloud(initialArchive.snapshotLatestDateIso)
-                  : Promise.resolve([]),
-              ]);
-              if (!active) return;
+            if (!access.authorized) {
+              setCloudSyncStatus("error");
+              setCloudError(
+                `Account ${user.email ?? ""} non autorizzato. Accedi con l'account Google proprietario.`
+              );
+              return;
+            }
 
-              const cloudIds = new Set(cloudPlays.map((p) => p.id));
-              for (const localPlay of localPlays) {
-                if (!cloudIds.has(localPlay.id)) {
-                  await savePlayToCloud(user.uid, localPlay);
-                }
-              }
-              if (cloudPlays.length > 0) {
-                const byId = new Map<string, SavedPlayBatch>();
-                for (const p of localPlays) byId.set(p.id, p);
-                for (const p of cloudPlays) byId.set(p.id, p);
-                setPlays(
-                  Array.from(byId.values()).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-                );
-              }
-
-              if (cloudRules) {
-                setRulesConfig(cloudRules);
-                await saveLocalRulesConfig(cloudRules);
-              }
-              if (delta.length > 0) {
-                await saveLocalDrawsDelta(delta);
-                setDraws((prev) => mergeDrawLists(prev, delta));
+            // One-time migration of pre-login local plays only if cloud is empty
+            const currentLocalPlays = await getLocalPlays();
+            const existingCloudPlays = await loadPlaysFromCloud(user.uid);
+            if (!active) return;
+            if (existingCloudPlays.length === 0 && currentLocalPlays.length > 0) {
+              for (const localPlay of currentLocalPlays) {
+                await savePlayToCloud(user.uid, localPlay);
               }
             }
-          } catch {
-            if (active) setOwnerAuthorized(false);
+
+            const deltaAnchor = initialArchive.snapshotLatestDateIso ?? "2026-12-11";
+
+            const unsubPlays = subscribePlaysFromCloud(
+              user.uid,
+              (cloudPlays) => {
+                if (!active) return;
+                setPlays(cloudPlays);
+                void replaceLocalPlays(cloudPlays);
+                setCloudSyncStatus("synced");
+              },
+              (err) => {
+                if (!active) return;
+                setCloudSyncStatus("error");
+                setCloudError(formatFirebaseAuthError(err));
+              }
+            );
+
+            const unsubRules = subscribeRulesFromCloud(
+              user.uid,
+              (cloudRules) => {
+                if (!active || !cloudRules) return;
+                setRulesConfig(cloudRules);
+                void saveLocalRulesConfig(cloudRules);
+              },
+              (err) => {
+                if (!active) return;
+                setCloudError(formatFirebaseAuthError(err));
+              }
+            );
+
+            const unsubDraws = subscribeDrawsDeltaFromCloud(
+              deltaAnchor,
+              (deltaDraws) => {
+                if (!active || deltaDraws.length === 0) return;
+                void saveLocalDrawsDelta(deltaDraws);
+                setDraws((prev) => mergeDrawLists(prev, deltaDraws));
+              },
+              (err) => {
+                if (!active) return;
+                setCloudError(formatFirebaseAuthError(err));
+              }
+            );
+
+            cloudUnsubs = [unsubPlays, unsubRules, unsubDraws];
+            setCloudSyncStatus("synced");
+          } catch (err) {
+            if (!active) return;
+            setOwnerAuthorized(false);
+            setCloudSyncStatus("error");
+            setCloudError(formatFirebaseAuthError(err));
           }
         });
       }
     })();
 
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void syncRemoteDrawsQuietly(latestDrawIsoRef.current, true);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+
     return () => {
       active = false;
+      cleanupCloudListeners();
       if (unsubAuth) unsubAuth();
+      document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, []);
+  }, [syncRemoteDrawsQuietly]);
 
   // Recalculate combination space estimate asynchronously when index or rules change
   useEffect(() => {
@@ -212,7 +292,7 @@ export function App() {
     if (syncing) return;
     const latestIso = index.latestDraw?.dateIso ?? "2026-12-11";
     setSyncing(true);
-    setSyncMessage("Sincronizzazione con l'Agente Autonomo in corso...");
+    setSyncMessage("Sincronizzazione con l'Agente Autonomo e Cloud in corso...");
     try {
       const updates: DrawRecord[] = [];
       const remoteGitHubDraws = await fetchRemoteGitHubArchiveDraws(latestIso);
@@ -262,7 +342,11 @@ export function App() {
     setRulesConfig(next);
     await saveLocalRulesConfig(next);
     if (ownerAuthorized && userUid) {
-      await saveRulesToCloud(userUid, next);
+      try {
+        await saveRulesToCloud(userUid, next);
+      } catch (err) {
+        setCloudError(formatFirebaseAuthError(err));
+      }
     }
   };
 
@@ -314,19 +398,37 @@ export function App() {
       })),
     };
     await saveLocalPlay(batch);
-    if (ownerAuthorized && userUid) {
-      await savePlayToCloud(userUid, batch);
-    }
     setPlays((prev) => [batch, ...prev]);
     setSavedFeedback(true);
+    if (ownerAuthorized && userUid) {
+      try {
+        await savePlayToCloud(userUid, batch);
+      } catch (err) {
+        setCloudError(formatFirebaseAuthError(err));
+      }
+    }
   };
 
   const handleDeletePlay = async (id: string) => {
     await deleteLocalPlay(id);
-    if (ownerAuthorized && userUid) {
-      await deletePlayFromCloud(userUid, id);
-    }
     setPlays((prev) => prev.filter((p) => p.id !== id));
+    if (ownerAuthorized && userUid) {
+      try {
+        await deletePlayFromCloud(userUid, id);
+      } catch (err) {
+        setCloudError(formatFirebaseAuthError(err));
+      }
+    }
+  };
+
+  const handleSignInGoogle = async () => {
+    setCloudError(null);
+    try {
+      await signInOwnerWithGoogle();
+    } catch (err) {
+      setCloudSyncStatus("error");
+      setCloudError(formatFirebaseAuthError(err));
+    }
   };
 
   const handleSaveFirebaseConfig = async (cfg: FirebaseRuntimeConfig) => {
@@ -343,6 +445,8 @@ export function App() {
     setUserUid(null);
     setUserEmail(null);
     setOwnerAuthorized(false);
+    setCloudSyncStatus("offline");
+    setCloudError(null);
   };
 
   return (
@@ -368,20 +472,54 @@ export function App() {
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={handleSyncDrawsNow}
-            disabled={syncing}
-            title="Aggiorna estrazioni archivio"
-            className={`min-h-[36px] inline-flex items-center gap-1.5 rounded-full px-3 text-[11px] font-bold ${
-              syncRecommended
-                ? "bg-amber-400 text-slate-950"
-                : "bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30"
-            }`}
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`} />
-            <span>{syncing ? "Sync..." : "Aggiorna"}</span>
-          </button>
+          <div className="flex items-center gap-1.5">
+            {firebaseConfigured && (
+              <button
+                type="button"
+                onClick={() => setActiveTab("regole")}
+                title={
+                  cloudSyncStatus === "synced"
+                    ? `Cloud sincronizzato (${userEmail ?? ""})`
+                    : "Accedi con Google per sincronizzare PC e Smartphone"
+                }
+                className={`min-h-[36px] inline-flex items-center gap-1 rounded-full px-2.5 text-[11px] font-bold ring-1 ${
+                  cloudSyncStatus === "synced"
+                    ? "bg-sky-500/15 text-sky-300 ring-sky-400/40"
+                    : cloudSyncStatus === "error"
+                      ? "bg-rose-500/15 text-rose-300 ring-rose-400/40"
+                      : "bg-slate-800 text-amber-200 ring-amber-400/30"
+                }`}
+              >
+                {cloudSyncStatus === "synced" ? (
+                  <Cloud className="h-3.5 w-3.5" />
+                ) : (
+                  <CloudOff className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {cloudSyncStatus === "synced"
+                    ? "Cloud OK"
+                    : cloudSyncStatus === "connecting"
+                      ? "Sync..."
+                      : "Accedi"}
+                </span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={handleSyncDrawsNow}
+              disabled={syncing}
+              title="Aggiorna estrazioni archivio"
+              className={`min-h-[36px] inline-flex items-center gap-1.5 rounded-full px-3 text-[11px] font-bold ${
+                syncRecommended
+                  ? "bg-amber-400 text-slate-950"
+                  : "bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30"
+              }`}
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`} />
+              <span>{syncing ? "Sync..." : "Aggiorna"}</span>
+            </button>
+          </div>
         </div>
       </header>
 
@@ -453,9 +591,9 @@ export function App() {
             firebaseConfigured={firebaseConfigured}
             userEmail={userEmail}
             ownerAuthorized={ownerAuthorized}
-            onSignInGoogle={async () => {
-              await signInOwnerWithGoogle();
-            }}
+            cloudSyncStatus={cloudSyncStatus}
+            cloudError={cloudError}
+            onSignInGoogle={handleSignInGoogle}
             onSignOut={signOutOwner}
             onSaveFirebaseConfig={handleSaveFirebaseConfig}
             onClearFirebaseConfig={handleClearFirebaseConfig}
