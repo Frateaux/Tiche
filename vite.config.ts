@@ -14,7 +14,7 @@ export default defineConfig({
       manifest: {
         name: "Tiche — Analisi Statistica SuperEnalotto",
         short_name: "Tiche",
-        description: "Generatore statistico SuperEnalotto a 30 regole, archivio storico sincronizzato e vault Gemini crittografato.",
+        description: "Generatore statistico SuperEnalotto a 32 regole, archivio storico sincronizzato e simulatore walk-forward.",
         theme_color: "#090d16",
         background_color: "#090d16",
         display: "standalone",
@@ -43,7 +43,8 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ["**/*.{js,css,html,ico,png,svg,json}"],
-        maximumFileSizeToCacheInBytes: 5 * 1024 * 1024
+        maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+        navigateFallbackDenylist: [/^\/__\//, /\/[^/?]+\.[^/]+$/]
       }
     })
   ],

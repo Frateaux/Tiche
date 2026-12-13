@@ -95,14 +95,9 @@ export function initFirebaseClient(runtimeConfig?: FirebaseRuntimeConfig | null)
     return cachedContext;
   }
 
-  const resolvedAuthDomain =
-    typeof window !== "undefined" && window.location.hostname === "tiche-1dff3.web.app"
-      ? "tiche-1dff3.web.app"
-      : cfg.authDomain;
-
   const app = getApps().length > 0 ? getApp() : initializeApp({
     apiKey: cfg.apiKey,
-    authDomain: resolvedAuthDomain,
+    authDomain: cfg.authDomain,
     projectId: cfg.projectId,
     storageBucket: cfg.storageBucket,
     messagingSenderId: cfg.messagingSenderId,
