@@ -51,7 +51,11 @@ export type RuleId =
   | "R27"
   | "R28"
   | "R29"
-  | "R30";
+  | "R30"
+  | "R31"
+  | "R32";
+
+export type CoverageMode = "standard" | "disjoint";
 
 export type RuleCategory = "history" | "geometry" | "distribution" | "patterns";
 
@@ -91,6 +95,9 @@ export interface RulesConfig {
   recent10Max: number; // R30 (default 4)
   maxColdOver30: number; // R30 (default 2)
   maxBatchOverlap: number; // R05 (default 2)
+  minAvgPairLift: number; // R31 (default 0.90)
+  maxColdPairs: number; // R31 (default 1)
+  positionCorridorStrictness: "p5_95" | "p8_92"; // R32 (default "p5_95")
 }
 
 export interface RuleDefinition {
@@ -118,7 +125,7 @@ export interface CombinationSpaceEstimate {
   sampleSize: number;
 }
 
-export type GenerationStrategy = "uniform" | "frequent" | "overdue" | "mixed";
+export type GenerationStrategy = "uniform" | "frequent" | "overdue" | "mixed" | "smart";
 
 export interface LineMetrics {
   sum: number;
@@ -130,6 +137,7 @@ export interface LineMetrics {
   maxGap: number;
   distinctDecine: number;
   avgDelay: number;
+  avgPairLift: number;
   maxHistoricalOverlap: number; // certified <= 3 or <= 4 depending on rules
 }
 
@@ -145,8 +153,12 @@ export interface GenerationResult {
   lines: GeneratedLine[];
   profileId: ProfileId;
   strategy: GenerationStrategy;
+  coverageMode: CoverageMode;
   includeSuperStar: boolean;
   relaxedBatchOverlap: boolean;
+  uniqueNumbersCovered: number;
+  coveragePct: number;
+  maxIntraBatchOverlap: number;
   durationMs: number;
   archiveCount: number;
   latestDrawDate: string | null;
@@ -157,6 +169,7 @@ export interface SavedPlayBatch {
   createdAt: string; // ISO timestamp
   profileId: ProfileId;
   strategy: GenerationStrategy;
+  coverageMode?: CoverageMode;
   includeSuperStar: boolean;
   lines: Array<{
     numbers: number[];

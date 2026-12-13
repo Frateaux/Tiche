@@ -52,7 +52,8 @@ rules_version = '2';
 //     - id: string (required, immutable, 1..128 chars)
 //     - createdAt: string or timestamp (required, immutable, string max 64 chars)
 //     - profileId: string (required, enum: 'standard', 'rigorous', 'ultra_rigorous', 'hyper_selective', 'custom')
-//     - strategy: string (required, enum: 'uniform', 'frequent', 'overdue', 'mixed')
+//     - strategy: string (required, enum: 'uniform', 'frequent', 'overdue', 'mixed', 'smart')
+//     - coverageMode: string or null (optional, enum: 'standard', 'disjoint')
 //     - includeSuperStar: bool (optional)
 //     - lines: list (required, 1..100 items)
 //     - note: string or null (optional, max 1000 chars)
@@ -62,7 +63,7 @@ rules_version = '2';
 //   User statistical filtering preferences and rule toggles.
 //   Fields (max 10 keys total):
 //     - profileId: string (required, enum: 'standard', 'rigorous', 'ultra_rigorous', 'hyper_selective', 'custom')
-//     - rules: map (required, max 50 keys)
+//     - rules: map (required, max 60 keys)
 //     - updatedAt: string or timestamp (optional, string max 64 chars)
 //
 // ===============================================================
@@ -209,7 +210,7 @@ service cloud.firestore {
     // Validate sampling strategy enum
     function isValidStrategy(strategy) {
       return strategy is string &&
-        strategy in ['uniform', 'frequent', 'overdue', 'mixed'];
+        strategy in ['uniform', 'frequent', 'overdue', 'mixed', 'smart'];
     }
 
     // ===============================================================
@@ -299,6 +300,7 @@ service cloud.firestore {
           'createdAt',
           'profileId',
           'strategy',
+          'coverageMode',
           'includeSuperStar',
           'lines',
           'note'
@@ -308,6 +310,7 @@ service cloud.firestore {
         isValidTimestampOrDateString(data.createdAt) &&
         isValidProfileId(data.profileId) &&
         isValidStrategy(data.strategy) &&
+        (!('coverageMode' in data) || data.coverageMode == null || (data.coverageMode is string && data.coverageMode in ['standard', 'disjoint'])) &&
         (!('includeSuperStar' in data) || data.includeSuperStar is bool) &&
         data.lines is list &&
         data.lines.size() >= 1 &&
@@ -322,7 +325,7 @@ service cloud.firestore {
         hasRequiredFields(['profileId', 'rules']) &&
         isValidProfileId(data.profileId) &&
         data.rules is map &&
-        data.rules.keys().size() <= 50 &&
+        data.rules.keys().size() <= 60 &&
         (!('updatedAt' in data) || isValidTimestampOrDateString(data.updatedAt));
     }
 

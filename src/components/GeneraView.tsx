@@ -12,6 +12,7 @@ import {
 import { PROFILE_META } from "../engine/rules";
 import type {
   CombinationSpaceEstimate,
+  CoverageMode,
   GenerationResult,
   GenerationStrategy,
   ProfileId,
@@ -23,6 +24,8 @@ interface GeneraViewProps {
   onChangeCount: (n: number) => void;
   strategy: GenerationStrategy;
   onChangeStrategy: (s: GenerationStrategy) => void;
+  coverageMode: CoverageMode;
+  onChangeCoverageMode: (m: CoverageMode) => void;
   includeSuperStar: boolean;
   onToggleSuperStar: (v: boolean) => void;
   activeProfile: ProfileId;
@@ -38,6 +41,7 @@ interface GeneraViewProps {
 const QUICK_COUNTS = [2, 4, 6, 10, 20];
 
 const STRATEGIES: Array<{ id: GenerationStrategy; label: string; desc: string }> = [
+  { id: "smart", label: "Tiche Smart", desc: "Spie + Tensione + Trend" },
   { id: "uniform", label: "Casuale Pura", desc: "Equiprobabile filtrata" },
   { id: "frequent", label: "Frequenti", desc: "Peso numeri più estratti" },
   { id: "overdue", label: "Ritardatari", desc: "Peso assenze elevate" },
@@ -49,7 +53,8 @@ function formatMillions(n: number): string {
 }
 
 function formatResultAsText(res: GenerationResult): string {
-  const header = `Tiche SuperEnalotto (${res.lines.length} sestine • Archivio ${res.archiveCount} concorsi al ${res.latestDrawDate ?? "N/D"})`;
+  const covLabel = res.coverageMode === "disjoint" ? "Copertura Massima" : "Standard";
+  const header = `Tiche SuperEnalotto (${res.lines.length} sestine • ${covLabel} ${res.uniqueNumbersCovered}/90 • Archivio ${res.archiveCount} concorsi al ${res.latestDrawDate ?? "N/D"})`;
   const rows = res.lines.map((line, i) => {
     const nums = line.numbers.map((n) => String(n).padStart(2, "0")).join(" - ");
     const ss = line.superStar !== null ? `  [SS ${String(line.superStar).padStart(2, "0")}]` : "";
@@ -59,7 +64,7 @@ function formatResultAsText(res: GenerationResult): string {
 }
 
 function formatResultAsCsv(res: GenerationResult): string {
-  const header = "Sestina;N1;N2;N3;N4;N5;N6;SuperStar;Somma;Pari;Bassi";
+  const header = "Sestina;N1;N2;N3;N4;N5;N6;SuperStar;Somma;Pari;Bassi;Lift";
   const rows = res.lines.map((line, i) =>
     [
       i + 1,
@@ -68,6 +73,7 @@ function formatResultAsCsv(res: GenerationResult): string {
       line.metrics.sum,
       line.metrics.evenCount,
       line.metrics.lowCount,
+      line.metrics.avgPairLift.toFixed(2),
     ].join(";")
   );
   return [header, ...rows].join("\n");
@@ -78,6 +84,8 @@ export function GeneraView({
   onChangeCount,
   strategy,
   onChangeStrategy,
+  coverageMode,
+  onChangeCoverageMode,
   includeSuperStar,
   onToggleSuperStar,
   activeProfile,
@@ -222,7 +230,7 @@ export function GeneraView({
           <span className="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">
             Strategia di Campionamento
           </span>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
             {STRATEGIES.map((s) => {
               const active = strategy === s.id;
               return (
@@ -241,6 +249,43 @@ export function GeneraView({
                 </button>
               );
             })}
+          </div>
+        </div>
+
+        {/* Coverage Mode */}
+        <div>
+          <span className="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">
+            Copertura del Lotto (1–90)
+          </span>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => onChangeCoverageMode("disjoint")}
+              className={`min-h-[48px] rounded-xl px-3 py-2 text-left transition ${
+                coverageMode === "disjoint"
+                  ? "bg-emerald-500/20 ring-2 ring-emerald-400 text-white"
+                  : "bg-slate-800/70 ring-1 ring-white/10 text-slate-300"
+              }`}
+            >
+              <div className="text-xs font-bold">Copertura Massima (0 ripetizioni)</div>
+              <div className="text-[10px] text-slate-400">
+                Nessun numero ripetuto tra sestine (fino a 15 righe = 90/90)
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeCoverageMode("standard")}
+              className={`min-h-[48px] rounded-xl px-3 py-2 text-left transition ${
+                coverageMode === "standard"
+                  ? "bg-sky-500/20 ring-2 ring-sky-400 text-white"
+                  : "bg-slate-800/70 ring-1 ring-white/10 text-slate-300"
+              }`}
+            >
+              <div className="text-xs font-bold">Standard (≤2 comuni • R05)</div>
+              <div className="text-[10px] text-slate-400">
+                Diversificazione classica fino a 2 numeri condivisi
+              </div>
+            </button>
           </div>
         </div>
 
@@ -289,15 +334,18 @@ export function GeneraView({
       {result && (
         <section className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <ShieldCheck className="h-4 w-4 text-emerald-400" />
               <span className="text-xs font-semibold text-emerald-300">
-                {result.lines[0]?.passedRulesCount ?? 0}/{result.lines[0]?.totalActiveRulesCount ?? 0} Regole Rispettate • {result.durationMs} ms
+                {result.lines[0]?.passedRulesCount ?? 0}/{result.lines[0]?.totalActiveRulesCount ?? 0} Regole • {result.durationMs} ms
+              </span>
+              <span className="rounded-full bg-sky-500/15 px-2.5 py-0.5 text-[11px] font-bold text-sky-200 ring-1 ring-sky-400/30">
+                Copertura: {result.uniqueNumbersCovered}/90 ({result.coveragePct}%) • Max comuni: {result.maxIntraBatchOverlap}
               </span>
             </div>
             {result.relaxedBatchOverlap && (
               <span className="text-[11px] text-amber-300">
-                Diversificazione estesa a max 3 comuni per alto numero di sestine
+                Sovrapposizione adattata per completare tutte le {result.lines.length} sestine con i filtri attivi
               </span>
             )}
           </div>
@@ -384,6 +432,7 @@ export function GeneraView({
                   <span>Bassi/Alti: <strong className="text-slate-200">{line.metrics.lowCount}/{line.metrics.highCount}</strong></span>
                   <span>Amp: <strong className="text-slate-200">{line.metrics.spread}</strong></span>
                   <span>Rit. medio: <strong className="text-slate-200">{line.metrics.avgDelay}</strong></span>
+                  <span>Lift: <strong className="text-emerald-300">{line.metrics.avgPairLift.toFixed(2)}</strong></span>
                 </div>
               </article>
             ))}

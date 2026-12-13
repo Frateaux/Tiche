@@ -270,7 +270,7 @@ export function RulesAndVaultView({
             <Shield className="h-5 w-5 text-emerald-400" />
             <div>
               <h2 className="text-sm font-bold text-white">
-                Motore Regole ({activeCount}/30 attive)
+                Motore Regole ({activeCount}/{RULE_DEFINITIONS.length} attive)
               </h2>
               {spaceEstimate && (
                 <p className="text-xs text-emerald-300 font-semibold">

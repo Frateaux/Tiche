@@ -59,7 +59,7 @@ export const RULE_DEFINITIONS: RuleDefinition[] = [
   { id: "R02", name: "No Cinquine Storiche", category: "history", shortDesc: "Massimo 4 numeri in comune con qualsiasi concorso passato.", historicalCoverage: "99,82%" },
   { id: "R03", name: "No Sestine Ombra (±1)", category: "history", shortDesc: "Vieta le sestine storiche traslate di +1 o -1 (anche 1↔90).", historicalCoverage: "100%" },
   { id: "R04", name: "Limite Ripetizioni Ultimo Concorso", category: "history", shortDesc: "Massimo 2 numeri in comune con l'estrazione più recente.", historicalCoverage: "99,64%" },
-  { id: "R05", name: "Diversificazione Intra-Giocata", category: "history", shortDesc: "Massimo 2 numeri in comune tra le sestine dello stesso blocco.", historicalCoverage: "Ottimale" },
+  { id: "R05", name: "Diversificazione Intra-Giocata", category: "history", shortDesc: "Massimo 2 numeri in comune (o 0 ripetizioni in Copertura Massima).", historicalCoverage: "Ottimale" },
   { id: "R23", name: "No Quartine Storiche (20 anni)", category: "history", shortDesc: "Massimo 3 numeri in comune con qualsiasi estrazione storica.", historicalCoverage: "57% univ." },
   { id: "R24", name: "No Terzine dell'Ultimo Mese", category: "history", shortDesc: "Massimo 2 numeri in comune con gli ultimi 12 concorsi.", historicalCoverage: "95,9%" },
 
@@ -71,6 +71,7 @@ export const RULE_DEFINITIONS: RuleDefinition[] = [
   { id: "R27", name: "Limite Consecutivi Stretto", category: "geometry", shortDesc: "Al massimo 1 coppia consecutiva (0 nel Nucleo Puro).", historicalCoverage: "96,6%" },
   { id: "R28", name: "Somma Gaussiana Centrale", category: "geometry", shortDesc: "Somma nel cuore centrale (185–360, o 200–346 Nucleo Puro).", historicalCoverage: "84,5%" },
   { id: "R29", name: "Dispersione & Estremi Armonici", category: "geometry", shortDesc: "Deviazione standard 16.0–31.5 con N1 ≤ 30 e N6 ≥ 61.", historicalCoverage: "79,0%" },
+  { id: "R32", name: "Corridoi Posizionali N1–N6", category: "geometry", shortDesc: "Vincola tutte e 6 le posizioni ordinate nelle rispettive fasce percentili storiche.", historicalCoverage: "71,6%" },
 
   { id: "R11", name: "Mix Pari / Dispari", category: "distribution", shortDesc: "Equilibrio pari/dispari (1–5 o 2–4 nei profili rigorosi).", historicalCoverage: "96,9%" },
   { id: "R12", name: "Mix Bassi (1–45) / Alti (46–90)", category: "distribution", shortDesc: "Equilibrio numeri bassi/alti (1–5 o 2–4 nei profili rigorosi).", historicalCoverage: "97,5%" },
@@ -88,6 +89,7 @@ export const RULE_DEFINITIONS: RuleDefinition[] = [
   { id: "R21", name: "Limite Numeri Vertibili", category: "patterns", shortDesc: "Massimo 1 coppia a cifre invertite (es. 12-21, 37-73).", historicalCoverage: "99,61%" },
   { id: "R22", name: "Anti-Tabellina & Numeri Primi", category: "patterns", shortDesc: "Max 4 numeri primi, max 4 multipli di 3, max 3 multipli di 5.", historicalCoverage: "98,3%" },
   { id: "R30", name: "Mix Dinamico Caldi / Freddi", category: "patterns", shortDesc: "1–4 numeri usciti negli ultimi 10 concorsi e max 2 ritardatari >30.", historicalCoverage: "87,0%" },
+  { id: "R31", name: "Affinità Coppie Storiche (Lift)", category: "patterns", shortDesc: "Esclude sestine con ambi storicamente freddi e richiede affinità media positiva.", historicalCoverage: "~90%" },
 ];
 
 export const ALL_RULE_IDS: RuleId[] = RULE_DEFINITIONS.map((r) => r.id);
@@ -110,15 +112,15 @@ export const PROFILE_META: Record<
   },
   ultra_rigorous: {
     label: "Ultra-Rigoroso",
-    tagline: "Tutte le 30 regole attive (Default)",
-    approxRemaining: "~154,1M",
-    approxEliminatedPct: "75,3%",
+    tagline: "Tutte le 32 regole attive (Default)",
+    approxRemaining: "~121,9M",
+    approxEliminatedPct: "80,4%",
   },
   hyper_selective: {
     label: "Iper-Selettivo",
     tagline: "Nucleo Puro: 0 consec., ≥5 dec/cad/fig",
-    approxRemaining: "~35,9M",
-    approxEliminatedPct: "94,2%",
+    approxRemaining: "~21,1M",
+    approxEliminatedPct: "96,6%",
   },
 };
 
@@ -172,6 +174,9 @@ export function createProfileConfig(profileId: Exclude<ProfileId, "custom">): Ru
     recent10Max: 4,
     maxColdOver30: 2,
     maxBatchOverlap: 2,
+    minAvgPairLift: 0.9,
+    maxColdPairs: 2,
+    positionCorridorStrictness: "p5_95",
   };
 
   if (profileId === "standard") {
@@ -203,6 +208,9 @@ export function createProfileConfig(profileId: Exclude<ProfileId, "custom">): Ru
       maxPerTrentina: 3,
       requireAll3Trentine: true,
       minDistinctDecine: 4,
+      minAvgPairLift: 0.9,
+      maxColdPairs: 2,
+      positionCorridorStrictness: "p5_95",
     };
   }
 
@@ -222,7 +230,60 @@ export function createProfileConfig(profileId: Exclude<ProfileId, "custom">): Ru
     minDistinctDecine: 5,
     minDistinctCadenze: 5,
     minDistinctFigure: 5,
+    minAvgPairLift: 0.94,
+    maxColdPairs: 1,
+    positionCorridorStrictness: "p5_95",
   };
+}
+
+/**
+ * Safely normalizes stored/legacy RulesConfig objects (e.g. upgrading 30-rule configs to 32 rules).
+ */
+export function normalizeRulesConfig(raw: Partial<RulesConfig> | null | undefined): RulesConfig {
+  const validProfile =
+    raw?.profileId &&
+    (raw.profileId === "standard" ||
+      raw.profileId === "rigorous" ||
+      raw.profileId === "ultra_rigorous" ||
+      raw.profileId === "hyper_selective")
+      ? raw.profileId
+      : "ultra_rigorous";
+
+  const base = createProfileConfig(validProfile);
+  if (!raw) return base;
+
+  const enabled = { ...base.enabled };
+  if (raw.enabled) {
+    for (const id of ALL_RULE_IDS) {
+      if (typeof raw.enabled[id] === "boolean") {
+        enabled[id] = raw.enabled[id];
+      }
+    }
+  }
+
+  return {
+    ...base,
+    ...raw,
+    profileId: raw.profileId ?? base.profileId,
+    enabled,
+  };
+}
+
+export function computeLinePairLiftStats(
+  s: number[],
+  pairLift: Float32Array
+): { avgLift: number; coldCount: number } {
+  let sum = 0;
+  let coldCount = 0;
+  for (let i = 0; i < 5; i += 1) {
+    const baseOffset = s[i] * 91;
+    for (let j = i + 1; j < 6; j += 1) {
+      const lift = pairLift[baseOffset + s[j]];
+      sum += lift;
+      if (lift < 0.6) coldCount += 1;
+    }
+  }
+  return { avgLift: sum / 15, coldCount };
 }
 
 export function countOverlapSorted(a: number[], b: number[]): number {
@@ -512,6 +573,18 @@ export function validateCandidate(
     }
   }
 
+  if (en.R32) {
+    const corridors =
+      config.positionCorridorStrictness === "p8_92"
+        ? index.positionCorridors8_92
+        : index.positionCorridors5_95;
+    for (let i = 0; i < 6; i += 1) {
+      if (s[i] < corridors[i].min || s[i] > corridors[i].max) {
+        return { valid: false, failedRule: "R32" };
+      }
+    }
+  }
+
   // Dynamic & Historical checks (after cheap O(1) arithmetic checks)
   if (en.R30 && index.totalDraws >= 30) {
     const dl = index.delays;
@@ -524,6 +597,13 @@ export function validateCandidate(
     }
     if (rec10 < config.recent10Min || rec10 > config.recent10Max || cold30 > config.maxColdOver30) {
       return { valid: false, failedRule: "R30" };
+    }
+  }
+
+  if (en.R31 && index.totalDraws >= 100) {
+    const { avgLift, coldCount } = computeLinePairLiftStats(s, index.pairLift);
+    if (avgLift < config.minAvgPairLift || coldCount > config.maxColdPairs) {
+      return { valid: false, failedRule: "R31" };
     }
   }
 

@@ -13,9 +13,11 @@ import { buildHistoricalIndex } from "./engine/historicalIndex";
 import {
   createProfileConfig,
   estimateRemainingCombinations,
+  normalizeRulesConfig,
 } from "./engine/rules";
 import type {
   CombinationSpaceEstimate,
+  CoverageMode,
   DrawRecord,
   GenerationResult,
   GenerationStrategy,
@@ -78,7 +80,8 @@ export function App() {
   const [spaceEstimate, setSpaceEstimate] = useState<CombinationSpaceEstimate | null>(null);
 
   const [count, setCount] = useState(4);
-  const [strategy, setStrategy] = useState<GenerationStrategy>("uniform");
+  const [strategy, setStrategy] = useState<GenerationStrategy>("smart");
+  const [coverageMode, setCoverageMode] = useState<CoverageMode>("disjoint");
   const [includeSuperStar, setIncludeSuperStar] = useState(true);
   const [generationResult, setGenerationResult] = useState<GenerationResult | null>(null);
   const [generationError, setGenerationError] = useState<string | null>(null);
@@ -149,7 +152,7 @@ export function App() {
       ]);
 
       if (!active) return;
-      if (savedRules) setRulesConfig(savedRules);
+      if (savedRules) setRulesConfig(normalizeRulesConfig(savedRules));
       setPlays(localPlays);
 
       const fbCtx = initFirebaseClient(savedFb);
@@ -229,8 +232,9 @@ export function App() {
               user.uid,
               (cloudRules) => {
                 if (!active || !cloudRules) return;
-                setRulesConfig(cloudRules);
-                void saveLocalRulesConfig(cloudRules);
+                const normalized = normalizeRulesConfig(cloudRules);
+                setRulesConfig(normalized);
+                void saveLocalRulesConfig(normalized);
               },
               (err) => {
                 if (!active) return;
@@ -373,6 +377,7 @@ export function App() {
       const res = generateSestine(index, {
         count,
         strategy,
+        coverageMode,
         includeSuperStar,
         rules: rulesConfig,
       });
@@ -391,6 +396,7 @@ export function App() {
       createdAt: new Date().toISOString(),
       profileId: generationResult.profileId,
       strategy: generationResult.strategy,
+      coverageMode: generationResult.coverageMode,
       includeSuperStar: generationResult.includeSuperStar,
       lines: generationResult.lines.map((l) => ({
         numbers: l.numbers,
@@ -544,6 +550,8 @@ export function App() {
             onChangeCount={setCount}
             strategy={strategy}
             onChangeStrategy={setStrategy}
+            coverageMode={coverageMode}
+            onChangeCoverageMode={setCoverageMode}
             includeSuperStar={includeSuperStar}
             onToggleSuperStar={setIncludeSuperStar}
             activeProfile={rulesConfig.profileId}
@@ -568,6 +576,9 @@ export function App() {
         {activeTab === "archivio" && (
           <StatsArchiveView
             index={index}
+            rulesConfig={rulesConfig}
+            defaultStrategy={strategy}
+            defaultCoverageMode={coverageMode}
             syncRecommended={syncRecommended}
             syncing={syncing}
             syncMessage={syncMessage}

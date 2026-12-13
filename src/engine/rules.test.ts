@@ -6,6 +6,7 @@ import {
   createProfileConfig,
   estimateRemainingCombinations,
   inspectCandidate,
+  normalizeRulesConfig,
   validateCandidate,
 } from "./rules";
 import type { ArchiveSnapshotFile } from "./types";
@@ -87,5 +88,27 @@ describe("Tiche 30 Statistical Rules", () => {
     expect(estHyp.remainingPct).toBeLessThan(estUlt.remainingPct);
     expect(estHyp.remainingPct).toBeGreaterThan(2);
     expect(estHyp.remainingPct).toBeLessThan(12);
+  });
+
+  it("enforces R32 positional corridors and R31 pair affinity lift, plus legacy config migration", () => {
+    const ultra = createProfileConfig("ultra_rigorous");
+
+    // 4 numbers squeezed into middle positions violating N1..N6 p5-95 corridors
+    expect(inspectCandidate([38, 39, 41, 43, 45, 55], index, ultra).find((r) => r.id === "R32")?.passed).toBe(false);
+
+    // Synthesize an artificially cold pair-lift candidate check
+    const coldCheckConfig = { ...ultra, minAvgPairLift: 1.8 };
+    expect(inspectCandidate([7, 19, 34, 48, 65, 82], index, coldCheckConfig).find((r) => r.id === "R31")?.passed).toBe(false);
+
+    // Legacy 30-rule config migration preserves existing toggles and fills R31/R32 defaults
+    const legacyCfg = {
+      profileId: "ultra_rigorous" as const,
+      enabled: { R01: false } as unknown as ReturnType<typeof createProfileConfig>["enabled"],
+    };
+    const migrated = normalizeRulesConfig(legacyCfg);
+    expect(migrated.enabled.R01).toBe(false);
+    expect(migrated.enabled.R31).toBe(true);
+    expect(migrated.enabled.R32).toBe(true);
+    expect(migrated.minAvgPairLift).toBe(0.9);
   });
 });

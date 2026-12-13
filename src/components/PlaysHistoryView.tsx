@@ -2,8 +2,16 @@ import { useMemo, useState } from "react";
 import { Award, Calendar, Trash2 } from "lucide-react";
 import { checkPlayBatchWinnings } from "../engine/prizeChecker";
 import { PROFILE_META } from "../engine/rules";
-import type { DrawRecord, SavedPlayBatch } from "../engine/types";
+import type { DrawRecord, GenerationStrategy, SavedPlayBatch } from "../engine/types";
 import { NumberBall } from "./NumberBall";
+
+const STRATEGY_DISPLAY: Record<GenerationStrategy, string> = {
+  smart: "Tiche Smart",
+  uniform: "Casuale Pura",
+  frequent: "Frequenti",
+  overdue: "Ritardatari",
+  mixed: "Mix",
+};
 
 interface PlaysHistoryViewProps {
   plays: SavedPlayBatch[];
@@ -94,7 +102,9 @@ export function PlaysHistoryView({ plays, draws, onDeletePlay }: PlaysHistoryVie
                       })}
                     </div>
                     <p className="text-[11px] text-slate-400 mt-0.5">
-                      {batch.lines.length} sestine • Profilo {profileLabel} • Strategia {batch.strategy}
+                      {batch.lines.length} sestine • Profilo {profileLabel} •{" "}
+                      {STRATEGY_DISPLAY[batch.strategy] ?? batch.strategy}
+                      {batch.coverageMode === "disjoint" ? " • Copertura Massima" : ""}
                     </p>
                   </div>
 

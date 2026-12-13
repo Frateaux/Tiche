@@ -3,6 +3,7 @@ node_modules/
 dist/
 dist-ssr/
 *.local
+tsconfig.tsbuildinfo
 
 # Environment & secrets (NEVER commit secrets or service accounts)
 .env

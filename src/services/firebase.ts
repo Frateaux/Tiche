@@ -295,6 +295,9 @@ export async function savePlayToCloud(uid: string, play: SavedPlayBatch): Promis
     includeSuperStar: play.includeSuperStar,
     lines: play.lines,
   };
+  if (play.coverageMode) {
+    payload.coverageMode = play.coverageMode;
+  }
   if (play.note) {
     payload.note = play.note.slice(0, 1000);
   }

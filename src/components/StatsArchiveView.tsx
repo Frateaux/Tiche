@@ -6,16 +6,25 @@ import {
   type ArchiveMatchMode,
 } from "../engine/archiveSearch";
 import type { HistoricalIndex } from "../engine/historicalIndex";
-import type { DrawRecord } from "../engine/types";
+import type {
+  CoverageMode,
+  DrawRecord,
+  GenerationStrategy,
+  RulesConfig,
+} from "../engine/types";
 import {
   HeatmapAndTrendPanel,
   PairsAndSpiesPanel,
   RecordsAndBonusPanel,
 } from "./AdvancedStatsViews";
+import { BacktestPanel } from "./BacktestPanel";
 import { NumberBall } from "./NumberBall";
 
 interface StatsArchiveViewProps {
   index: HistoricalIndex;
+  rulesConfig: RulesConfig;
+  defaultStrategy: GenerationStrategy;
+  defaultCoverageMode: CoverageMode;
   syncRecommended: boolean;
   syncing: boolean;
   syncMessage: string | null;
@@ -23,10 +32,13 @@ interface StatsArchiveViewProps {
   onAddManualDraw: (draw: DrawRecord) => Promise<void>;
 }
 
-type ArchiveSubTab = "estrazioni" | "coppie" | "heatmap" | "record";
+type ArchiveSubTab = "estrazioni" | "coppie" | "heatmap" | "record" | "backtest";
 
 export function StatsArchiveView({
   index,
+  rulesConfig,
+  defaultStrategy,
+  defaultCoverageMode,
   syncRecommended,
   syncing,
   syncMessage,
@@ -242,14 +254,15 @@ export function StatsArchiveView({
         )}
       </section>
 
-      {/* 4 Sub-Tabs for Archive & Advanced Analytics */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 rounded-2xl bg-slate-900/75 p-1.5 border border-white/10">
+      {/* 5 Sub-Tabs for Archive, Advanced Analytics & Backtest */}
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 rounded-2xl bg-slate-900/75 p-1.5 border border-white/10">
         {(
           [
             { id: "estrazioni", label: "Estrazioni" },
             { id: "coppie", label: "Coppie & Spie" },
             { id: "heatmap", label: "Heatmap & Trend" },
             { id: "record", label: "Record & Bonus" },
+            { id: "backtest", label: "Simulatore" },
           ] as const
         ).map((tab) => (
           <button
@@ -497,6 +510,15 @@ export function StatsArchiveView({
 
       {subTab === "record" && (
         <RecordsAndBonusPanel index={index} onExploreNumbers={handleExploreNumbers} />
+      )}
+
+      {subTab === "backtest" && (
+        <BacktestPanel
+          draws={index.draws}
+          rulesConfig={rulesConfig}
+          defaultStrategy={defaultStrategy}
+          defaultCoverageMode={defaultCoverageMode}
+        />
       )}
     </div>
   );
